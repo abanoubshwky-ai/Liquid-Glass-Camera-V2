@@ -7,6 +7,8 @@ import com.liquidglass.camera.core.capability.DeviceCapabilityReport
 import com.liquidglass.camera.core.capability.DeviceTier
 import com.liquidglass.camera.core.capability.NetworkStatus
 import com.liquidglass.camera.core.capability.ProcessorCapability
+import com.liquidglass.camera.ui.i18n.AppLanguage
+import com.liquidglass.camera.ui.i18n.stringsFor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -18,6 +20,7 @@ class AdaptiveProcessingEngineTest {
 
     private fun redmiNote14ProPlusReport(
         ramMb: Long = 11_500L,
+        marketName: String = "Redmi Note 14 Pro+ 5G",
         level: CameraHardwareLevel = CameraHardwareLevel.FULL,
         supportsRaw: Boolean = true,
         network: NetworkStatus = NetworkStatus(isConnected = true, isUnmeteredWifi = true)
@@ -26,6 +29,7 @@ class AdaptiveProcessingEngineTest {
             manufacturer = "Xiaomi",
             brand = "Redmi",
             model = "24115RA8EG",
+            marketName = marketName,
             device = "amethyst",
             androidVersion = "15",
             sdkInt = 35,
@@ -69,6 +73,7 @@ class AdaptiveProcessingEngineTest {
             manufacturer = "Generic",
             brand = "Budget",
             model = "Lite1",
+            marketName = "",
             device = "lite1",
             androidVersion = "12",
             sdkInt = 31,
@@ -106,6 +111,16 @@ class AdaptiveProcessingEngineTest {
     )
 
     @Test
+    fun `officialDisplayName prefers unmodified marketName and preserves raw model`() {
+        val withMarket = redmiNote14ProPlusReport(marketName = "Redmi Note 14 Pro+ 5G")
+        assertEquals("Redmi Note 14 Pro+ 5G", withMarket.processor.officialDisplayName)
+        assertEquals("24115RA8EG", withMarket.processor.model)
+
+        val withoutMarket = redmiNote14ProPlusReport(marketName = "")
+        assertEquals("Redmi 24115RA8EG", withoutMarket.processor.officialDisplayName)
+    }
+
+    @Test
     fun `cloud processing is strictly off by default`() {
         val prefs = UserProcessingPreferences()
         assertFalse(prefs.cloudProcessingEnabled)
@@ -113,6 +128,7 @@ class AdaptiveProcessingEngineTest {
 
         val plan = engine.buildPlan(economyPhoneReport(), prefs)
         assertFalse(plan.cloudAllowedNow)
+        assertEquals(CloudStatusKey.DISABLED_BY_USER, plan.cloudStatusKey)
         val deepAi = plan.decisions.first { it.algorithm == AlgorithmId.DEEP_AI_DENOISE }
         assertEquals(ExecutionTarget.OPTED_OUT_LOCAL_FALLBACK, deepAi.target)
     }
@@ -195,5 +211,21 @@ class AdaptiveProcessingEngineTest {
             ExecutionTarget.UNSUPPORTED,
             plan.decisions.first { it.algorithm == AlgorithmId.RAW_COMPUTATIONAL_PIPELINE }.target
         )
+    }
+
+    @Test
+    fun `both arabic fusha and english strings provide non-blank translations`() {
+        val ar = stringsFor(AppLanguage.ARABIC)
+        val en = stringsFor(AppLanguage.ENGLISH)
+        assertTrue(ar.language.isRtl)
+        assertFalse(en.language.isRtl)
+        DecisionReasonKey.entries.forEach { key ->
+            assertTrue(ar.decisionReason(key).isNotBlank())
+            assertTrue(en.decisionReason(key).isNotBlank())
+        }
+        CloudStatusKey.entries.forEach { key ->
+            assertTrue(ar.cloudStatusMessage(key).isNotBlank())
+            assertTrue(en.cloudStatusMessage(key).isNotBlank())
+        }
     }
 }

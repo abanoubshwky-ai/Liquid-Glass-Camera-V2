@@ -2,54 +2,56 @@ package com.liquidglass.camera.core.policy
 
 import com.liquidglass.camera.core.capability.DeviceTier
 
-enum class AlgorithmId(
-    val titleAr: String,
-    val descriptionAr: String
-) {
-    LUMA_CHROMA_DENOISE(
-        titleAr = "تقليل التشويش الذكي",
-        descriptionAr = "تنقية الحبيبات وتشويش الألوان مع الحفاظ على التفاصيل الدقيقة."
-    ),
-    EDGE_PRESERVING_CLARITY(
-        titleAr = "تحسين الوضوح الطبيعي",
-        descriptionAr = "إبراز الحواف الحقيقية فقط بدون هالات بيضاء أو حدة مزعجة."
-    ),
-    ADAPTIVE_TONE_BALANCE(
-        titleAr = "توازن الإضاءة والظلال",
-        descriptionAr = "تحسين المناطق المظلمة والسطوع الزائد لتكون الإضاءة مريحة للعين."
-    ),
-    NATURAL_COLOR_CONTRAST(
-        titleAr = "تعزيز تباين الألوان",
-        descriptionAr = "تباين وألوان حيوية لكن طبيعية بعيداً عن التشبع المبالغ فيه."
-    ),
-    MULTI_FRAME_LOW_LIGHT(
-        titleAr = "دمج الإطارات الليلية (HDR/Night)",
-        descriptionAr = "دمج أكثر من لقطة لتقليل النويز الليلي ورفع الديناميك رينج."
-    ),
-    RAW_COMPUTATIONAL_PIPELINE(
-        titleAr = "معالجة ملفات RAW الخام",
-        descriptionAr = "الاستفادة من بيانات الحساس الخام لأقصى دقة وتدرج لوني."
-    ),
-    DEEP_AI_DENOISE(
-        titleAr = "التنقية العميقة بالذكاء الاصطناعي",
-        descriptionAr = "نموذج AI متقدم لاستعادة التفاصيل في الصور الصعبة جداً."
-    )
+enum class AlgorithmId {
+    LUMA_CHROMA_DENOISE,
+    EDGE_PRESERVING_CLARITY,
+    ADAPTIVE_TONE_BALANCE,
+    NATURAL_COLOR_CONTRAST,
+    MULTI_FRAME_LOW_LIGHT,
+    RAW_COMPUTATIONAL_PIPELINE,
+    DEEP_AI_DENOISE
 }
 
-enum class ExecutionTarget(val badgeAr: String) {
-    ON_DEVICE_CPU("محلي • المعالج (CPU)"),
-    ON_DEVICE_GPU("محلي • الرسوميات (GPU)"),
-    CLOUD_OPTIONAL("سحابي • بموافقتك"),
-    WAITING_FOR_WIFI("مؤجّل • ينتظر Wi-Fi"),
-    WAITING_FOR_NETWORK("مؤجّل • لا يوجد اتصال"),
-    OPTED_OUT_LOCAL_FALLBACK("محلي بديل (السحابة مغلقة)"),
-    UNSUPPORTED("غير مدعوم بالعتاد")
+enum class ExecutionTarget {
+    ON_DEVICE_CPU,
+    ON_DEVICE_GPU,
+    CLOUD_OPTIONAL,
+    WAITING_FOR_WIFI,
+    WAITING_FOR_NETWORK,
+    OPTED_OUT_LOCAL_FALLBACK,
+    UNSUPPORTED
 }
 
-enum class QualityPreference(val labelAr: String) {
-    FAST("سريع"),
-    BALANCED("متوازن"),
-    MAX_QUALITY("أعلى جودة")
+enum class QualityPreference {
+    FAST,
+    BALANCED,
+    MAX_QUALITY
+}
+
+enum class CloudStatusKey {
+    DISABLED_BY_USER,
+    NO_NETWORK,
+    WAITING_FOR_WIFI,
+    READY
+}
+
+enum class DecisionReasonKey {
+    DENOISE_GPU_LOCAL,
+    DENOISE_CPU_LOCAL,
+    CLARITY_LOCAL,
+    TONE_BALANCE_LOCAL,
+    COLOR_CONTRAST_LOCAL,
+    MULTI_FRAME_LOCAL,
+    MULTI_FRAME_CLOUD_RECOMMENDED,
+    MULTI_FRAME_OPTED_OUT,
+    RAW_UNSUPPORTED,
+    RAW_LOCAL,
+    DEEP_AI_LOCAL,
+    DEEP_AI_CLOUD_UPPER_MID_MAX,
+    DEEP_AI_CLOUD_RECOMMENDED,
+    DEEP_AI_OPTED_OUT,
+    CLOUD_WAITING_FOR_NETWORK,
+    CLOUD_WAITING_FOR_WIFI
 }
 
 data class UserProcessingPreferences(
@@ -61,7 +63,7 @@ data class UserProcessingPreferences(
 data class AlgorithmDecision(
     val algorithm: AlgorithmId,
     val target: ExecutionTarget,
-    val reasonAr: String
+    val reasonKey: DecisionReasonKey
 )
 
 data class ProcessingPlan(
@@ -70,6 +72,6 @@ data class ProcessingPlan(
     val cameraScore: Int,
     val computeScore: Int,
     val cloudAllowedNow: Boolean,
-    val cloudStatusSummaryAr: String,
+    val cloudStatusKey: CloudStatusKey,
     val decisions: List<AlgorithmDecision>
 )

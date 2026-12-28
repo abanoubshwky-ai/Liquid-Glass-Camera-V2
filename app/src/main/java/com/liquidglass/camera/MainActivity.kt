@@ -25,6 +25,7 @@ import com.liquidglass.camera.core.preferences.ProcessingPreferencesStore
 import com.liquidglass.camera.ui.CapabilityDashboardScreen
 import com.liquidglass.camera.ui.ScanStepId
 import com.liquidglass.camera.ui.ScanStepState
+import com.liquidglass.camera.ui.i18n.AppLanguage
 import com.liquidglass.camera.ui.theme.LiquidGlassTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -49,6 +50,9 @@ class MainActivity : ComponentActivity() {
                 val preferences by preferencesStore.preferencesFlow.collectAsState(
                     initial = UserProcessingPreferences()
                 )
+                val language by preferencesStore.languageFlow.collectAsState(
+                    initial = AppLanguage.ARABIC
+                )
 
                 var scanRunId by remember { mutableIntStateOf(0) }
                 var report by remember { mutableStateOf<DeviceCapabilityReport?>(null) }
@@ -63,7 +67,6 @@ class MainActivity : ComponentActivity() {
                     val freshStates = ScanStepId.entries.associateWith { ScanStepState.PENDING }.toMutableMap()
                     scanStates = freshStates.toMap()
 
-                    // Start real hardware inspection off the main thread
                     var collected: DeviceCapabilityReport? = null
                     val probeJob = launch {
                         collected = withContext(Dispatchers.Default) {
@@ -71,7 +74,6 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
-                    // Step-by-step interactive animation synced with real results
                     for (step in ScanStepId.entries) {
                         freshStates[step] = ScanStepState.SCANNING
                         scanStates = freshStates.toMap()
@@ -104,6 +106,10 @@ class MainActivity : ComponentActivity() {
                 }
 
                 CapabilityDashboardScreen(
+                    language = language,
+                    onLanguageChange = { newLanguage ->
+                        scope.launch { preferencesStore.setLanguage(newLanguage) }
+                    },
                     scanStates = scanStates,
                     isScanComplete = isScanComplete,
                     report = report,
