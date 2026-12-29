@@ -227,5 +227,13 @@ class AdaptiveProcessingEngineTest {
             assertTrue(ar.cloudStatusMessage(key).isNotBlank())
             assertTrue(en.cloudStatusMessage(key).isNotBlank())
         }
+        com.liquidglass.camera.core.processing.EnhancementPreset.entries.forEach { preset ->
+            assertTrue(ar.presetLabel(preset).isNotBlank())
+            assertTrue(en.presetLabel(preset).isNotBlank())
+        }
+        com.liquidglass.camera.core.processing.SceneCategory.entries.forEach { category ->
+            assertTrue(ar.sceneCategoryLabel(category).isNotBlank())
+            assertTrue(en.sceneCategoryLabel(category).isNotBlank())
+        }
     }
 }

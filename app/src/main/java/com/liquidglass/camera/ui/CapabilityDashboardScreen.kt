@@ -167,7 +167,7 @@ fun CapabilityDashboardScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .safeDrawingPadding(),
-                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 20.dp),
+                contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 20.dp, bottom = 96.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 item {

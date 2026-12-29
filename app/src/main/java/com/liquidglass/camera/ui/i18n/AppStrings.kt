@@ -9,6 +9,8 @@ import com.liquidglass.camera.core.policy.CloudStatusKey
 import com.liquidglass.camera.core.policy.DecisionReasonKey
 import com.liquidglass.camera.core.policy.ExecutionTarget
 import com.liquidglass.camera.core.policy.QualityPreference
+import com.liquidglass.camera.core.processing.EnhancementPreset
+import com.liquidglass.camera.core.processing.SceneCategory
 import com.liquidglass.camera.ui.ScanStepId
 
 enum class AppLanguage(
@@ -125,6 +127,37 @@ interface AppStrings {
     fun lensTitle(cameraId: String, facing: CameraFacing): String
     fun lensMetrics(maxMp: String, aperture: String): String
     fun probeErrorText(error: CameraProbeError, detail: String?): String
+
+    // Navigation & Image Lab
+    val tabDeviceScan: String
+    val tabImageLab: String
+    val labTitle: String
+    val labSubtitle: String
+    val labEmptyTitle: String
+    val labEmptyDescription: String
+    val labPickPhoto: String
+    val labAnotherPhoto: String
+    val labDragHint: String
+    val labBeforeLabel: String
+    val labAfterLabel: String
+    val labProcessing: String
+    val labMetricsTitle: String
+    val labSceneLabel: String
+    val labNoiseReductionLabel: String
+    val labDurationLabel: String
+    val labBrightnessLabel: String
+    val labTuningTitle: String
+    val sliderChromaDenoise: String
+    val sliderLumaDenoise: String
+    val sliderClarity: String
+    val sliderShadowLift: String
+    val sliderVibrance: String
+    val labApplyChanges: String
+    val labSavePhoto: String
+    val labSavedSuccess: String
+    val labSavedError: String
+    fun presetLabel(preset: EnhancementPreset): String
+    fun sceneCategoryLabel(category: SceneCategory): String
 }
 
 fun stringsFor(language: AppLanguage): AppStrings = when (language) {
@@ -356,6 +389,49 @@ object ArabicFushaStrings : AppStrings {
         }
         return if (!detail.isNullOrBlank()) "$base: $detail" else base
     }
+
+    override val tabDeviceScan = "فحص الجهاز"
+    override val tabImageLab = "مختبر الصور"
+    override val labTitle = "مختبر معالجة الصور"
+    override val labSubtitle = "اختبر خوارزميات التنقية والوضوح وتوازن الألوان على صورك"
+    override val labEmptyTitle = "اختر صورة للتجربة"
+    override val labEmptyDescription = "لا يحتاج التطبيق إلى إذن تخزين؛ تُفتح الصورة مباشرة عبر منتقي الصور الآمن في أندرويد وتُعالج محلياً بالكامل على جهازك."
+    override val labPickPhoto = "اختيار صورة من المعرض"
+    override val labAnotherPhoto = "صورة أخرى"
+    override val labDragHint = "اسحب الخط الأبيض يميناً ويساراً للمقارنة بين الأصل والمعالجة"
+    override val labBeforeLabel = "قبل"
+    override val labAfterLabel = "بعد"
+    override val labProcessing = "جارٍ معالجة الصورة محلياً..."
+    override val labMetricsTitle = "ملخص نتيجة المعالجة"
+    override val labSceneLabel = "نوع المشهد"
+    override val labNoiseReductionLabel = "تقليل التشويش"
+    override val labDurationLabel = "زمن المعالجة"
+    override val labBrightnessLabel = "متوسط الإضاءة (قبل ← بعد)"
+    override val labTuningTitle = "ضبط دقيق للخوارزميات"
+    override val sliderChromaDenoise = "تقليل التشويش اللوني"
+    override val sliderLumaDenoise = "تقليل التشويش الضوئي"
+    override val sliderClarity = "تحسين الوضوح الطبيعي"
+    override val sliderShadowLift = "إبراز الظلال برفق"
+    override val sliderVibrance = "تباين الألوان الطبيعي (مع حماية البشرة)"
+    override val labApplyChanges = "تطبيق التعديلات"
+    override val labSavePhoto = "حفظ الصورة المحسّنة"
+    override val labSavedSuccess = "تم حفظ الصورة في المعرض (Pictures/LiquidGlassCamera) ✓"
+    override val labSavedError = "تعذر حفظ الصورة، يرجى المحاولة مرة أخرى."
+
+    override fun presetLabel(preset: EnhancementPreset): String = when (preset) {
+        EnhancementPreset.AUTO_ADAPTIVE -> "تلقائي ذكي"
+        EnhancementPreset.NATURAL_BALANCED -> "طبيعي متوازن"
+        EnhancementPreset.LOW_LIGHT_CLEAN -> "إضاءة منخفضة"
+        EnhancementPreset.HIGH_CLARITY -> "وضوح عالٍ"
+        EnhancementPreset.CUSTOM -> "مخصّص"
+    }
+
+    override fun sceneCategoryLabel(category: SceneCategory): String = when (category) {
+        SceneCategory.LOW_LIGHT -> "إضاءة منخفضة"
+        SceneCategory.BACKLIT_HIGH_CONTRAST -> "تباين عالٍ"
+        SceneCategory.FLAT_HAZY -> "إضاءة باهتة"
+        SceneCategory.BALANCED_DAYLIGHT -> "متوازن"
+    }
 }
 
 object EnglishStrings : AppStrings {
@@ -581,5 +657,48 @@ object EnglishStrings : AppStrings {
             CameraProbeError.ACCESS_FAILED -> cameraAccessFailedPrefix
         }
         return if (!detail.isNullOrBlank()) "$base: $detail" else base
+    }
+
+    override val tabDeviceScan = "Device Scan"
+    override val tabImageLab = "Photo Lab"
+    override val labTitle = "Image Processing Lab"
+    override val labSubtitle = "Test denoising, clarity, and natural tone algorithms on your photos"
+    override val labEmptyTitle = "Choose a photo to test"
+    override val labEmptyDescription = "No storage permission needed — photos open via the secure Android Photo Picker and are processed 100% locally on your device."
+    override val labPickPhoto = "Pick Photo from Gallery"
+    override val labAnotherPhoto = "Another Photo"
+    override val labDragHint = "Drag the white divider left or right to compare Before & After"
+    override val labBeforeLabel = "Before"
+    override val labAfterLabel = "After"
+    override val labProcessing = "Processing locally..."
+    override val labMetricsTitle = "Processing Summary"
+    override val labSceneLabel = "Scene"
+    override val labNoiseReductionLabel = "Noise Reduced"
+    override val labDurationLabel = "Time"
+    override val labBrightnessLabel = "Average brightness (before → after)"
+    override val labTuningTitle = "Fine-Tune Algorithms"
+    override val sliderChromaDenoise = "Chroma Noise Reduction"
+    override val sliderLumaDenoise = "Luma Noise Reduction"
+    override val sliderClarity = "Natural Clarity"
+    override val sliderShadowLift = "Soft Shadow Lift"
+    override val sliderVibrance = "Natural Vibrance (skin-safe)"
+    override val labApplyChanges = "Apply Changes"
+    override val labSavePhoto = "Save Enhanced Photo"
+    override val labSavedSuccess = "Saved to Gallery (Pictures/LiquidGlassCamera) ✓"
+    override val labSavedError = "Could not save the photo. Please try again."
+
+    override fun presetLabel(preset: EnhancementPreset): String = when (preset) {
+        EnhancementPreset.AUTO_ADAPTIVE -> "Auto Smart"
+        EnhancementPreset.NATURAL_BALANCED -> "Natural"
+        EnhancementPreset.LOW_LIGHT_CLEAN -> "Low Light"
+        EnhancementPreset.HIGH_CLARITY -> "High Clarity"
+        EnhancementPreset.CUSTOM -> "Custom"
+    }
+
+    override fun sceneCategoryLabel(category: SceneCategory): String = when (category) {
+        SceneCategory.LOW_LIGHT -> "Low Light"
+        SceneCategory.BACKLIT_HIGH_CONTRAST -> "High Contrast"
+        SceneCategory.FLAT_HAZY -> "Flat / Hazy"
+        SceneCategory.BALANCED_DAYLIGHT -> "Balanced"
     }
 }
