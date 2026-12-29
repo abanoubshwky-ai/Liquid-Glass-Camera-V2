@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.liquidglass.camera.core.policy.QualityPreference
 import com.liquidglass.camera.core.policy.UserProcessingPreferences
+import com.liquidglass.camera.ui.i18n.AppLanguage
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -31,6 +32,11 @@ class ProcessingPreferencesStore(private val context: Context) {
             )
         }
 
+    val languageFlow: Flow<AppLanguage> =
+        context.processingPrefsDataStore.data.map { prefs ->
+            AppLanguage.fromCode(prefs[KEY_APP_LANGUAGE])
+        }
+
     suspend fun setCloudProcessingEnabled(enabled: Boolean) {
         context.processingPrefsDataStore.edit { prefs ->
             prefs[KEY_CLOUD_ENABLED] = enabled
@@ -49,9 +55,16 @@ class ProcessingPreferencesStore(private val context: Context) {
         }
     }
 
+    suspend fun setLanguage(language: AppLanguage) {
+        context.processingPrefsDataStore.edit { prefs ->
+            prefs[KEY_APP_LANGUAGE] = language.code
+        }
+    }
+
     companion object {
         private val KEY_CLOUD_ENABLED = booleanPreferencesKey("cloud_processing_enabled")
         private val KEY_WIFI_ONLY = booleanPreferencesKey("wifi_only_for_cloud")
         private val KEY_QUALITY_PREFERENCE = stringPreferencesKey("quality_preference")
+        private val KEY_APP_LANGUAGE = stringPreferencesKey("app_language")
     }
 }

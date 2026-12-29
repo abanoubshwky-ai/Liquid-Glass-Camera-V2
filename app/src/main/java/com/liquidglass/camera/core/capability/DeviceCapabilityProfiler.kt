@@ -12,7 +12,8 @@ import android.os.Build
 
 /**
  * Inspects actual runtime hardware capabilities (every Camera2 lens individually,
- * SoC/RAM, Vulkan GPU support, and network type) without hardcoding device assumptions.
+ * exact factory model identifiers, SoC/RAM, Vulkan GPU support, and network type)
+ * without hardcoding assumptions or reading user-editable device nicknames.
  * Reading CameraCharacteristics does not require CAMERA permission.
  */
 class DeviceCapabilityProfiler(private val context: Context) {
@@ -20,12 +21,13 @@ class DeviceCapabilityProfiler(private val context: Context) {
     fun collectReport(): DeviceCapabilityReport {
         val processor = inspectProcessor()
         val network = inspectNetwork()
-        val (cameras, error) = inspectCameras()
+        val (cameras, error, errorDetail) = inspectCameras()
         return DeviceCapabilityReport(
             processor = processor,
             cameras = cameras,
             network = network,
-            probeError = error
+            probeError = error,
+            probeErrorDetail = errorDetail
         )
     }
 
@@ -59,15 +61,18 @@ class DeviceCapabilityProfiler(private val context: Context) {
             ""
         }
 
+        val factoryMarketName = readFactoryMarketName()
+
         return ProcessorCapability(
             manufacturer = Build.MANUFACTURER.orEmpty(),
             brand = Build.BRAND.orEmpty(),
             model = Build.MODEL.orEmpty(),
+            marketName = factoryMarketName,
             device = Build.DEVICE.orEmpty(),
             androidVersion = Build.VERSION.RELEASE.orEmpty(),
             sdkInt = Build.VERSION.SDK_INT,
-            socManufacturer = socManufacturer.ifBlank { "غير متاح" },
-            socModel = socModel.ifBlank { "غير متاح" },
+            socManufacturer = socManufacturer,
+            socModel = socModel,
             supportedAbis = Build.SUPPORTED_ABIS?.toList().orEmpty(),
             cpuCores = Runtime.getRuntime().availableProcessors(),
             totalRamMb = memoryInfo.totalMem / BYTES_PER_MB,
@@ -79,18 +84,65 @@ class DeviceCapabilityProfiler(private val context: Context) {
         )
     }
 
-    private fun inspectCameras(): Pair<List<CameraLensCapability>, String?> {
+    /**
+     * Reads official read-only factory marketing name properties (e.g., Xiaomi HyperOS
+     * ro.product.marketname = "Redmi Note 14 Pro+ 5G"). Never reads user-editable device_name.
+     */
+    private fun readFactoryMarketName(): String {
+        for (key in MARKET_NAME_PROPERTIES) {
+            val value = readSystemProperty(key)
+            if (value.isNotBlank() && !value.equals("unknown", ignoreCase = true)) {
+                return value
+            }
+        }
+        return ""
+    }
+
+    private fun readSystemProperty(key: String): String {
+        val viaReflection = runCatching {
+            val cls = Class.forName("android.os.SystemProperties")
+            val get = cls.getMethod("get", String::class.java, String::class.java)
+            (get.invoke(null, key, "") as? String).orEmpty().trim()
+        }.getOrDefault("")
+        if (viaReflection.isNotBlank()) return viaReflection
+
+        return runCatching {
+            val process = ProcessBuilder("/system/bin/getprop", key)
+                .redirectErrorStream(true)
+                .start()
+            val output = process.inputStream.bufferedReader().use { it.readText().trim() }
+            process.waitFor()
+            process.destroy()
+            output
+        }.getOrDefault("")
+    }
+
+    private data class CameraInspectionResult(
+        val cameras: List<CameraLensCapability>,
+        val error: CameraProbeError?,
+        val detail: String?
+    )
+
+    private fun inspectCameras(): CameraInspectionResult {
         val cameraManager = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
-            ?: return emptyList<CameraLensCapability>() to "CameraManager غير متاح على هذا الجهاز."
+            ?: return CameraInspectionResult(
+                cameras = emptyList(),
+                error = CameraProbeError.MANAGER_UNAVAILABLE,
+                detail = null
+            )
 
         return try {
             val cameraIds = cameraManager.cameraIdList
             val lenses = cameraIds.mapNotNull { id ->
                 runCatching { readSingleCamera(cameraManager, id) }.getOrNull()
             }
-            lenses to null
+            CameraInspectionResult(lenses, null, null)
         } catch (ex: Exception) {
-            emptyList<CameraLensCapability>() to (ex.message ?: "تعذر قراءة خصائص الكاميرا.")
+            CameraInspectionResult(
+                cameras = emptyList(),
+                error = CameraProbeError.ACCESS_FAILED,
+                detail = ex.message
+            )
         }
     }
 
@@ -193,5 +245,15 @@ class DeviceCapabilityProfiler(private val context: Context) {
     companion object {
         private const val BYTES_PER_MB = 1024L * 1024L
         private const val VULKAN_VERSION_1_1 = 0x00401000
+
+        private val MARKET_NAME_PROPERTIES = listOf(
+            "ro.product.marketname",
+            "ro.product.odm.marketname",
+            "ro.product.vendor.marketname",
+            "ro.product.product.marketname",
+            "ro.config.marketing_name",
+            "ro.vendor.oplus.market.name",
+            "ro.vivo.market.name"
+        )
     }
 }

@@ -6,7 +6,7 @@ import com.liquidglass.camera.core.capability.DeviceTier
 
 /**
  * Pure Kotlin decision engine that maps real hardware capabilities and
- * explicit user consent into a deterministic on-device vs. cloud plan.
+ * explicit user consent into a deterministic, language-neutral processing plan.
  */
 class AdaptiveProcessingEngine {
 
@@ -26,37 +26,20 @@ class AdaptiveProcessingEngine {
             report.network.isConnected &&
             (!preferences.wifiOnlyForCloud || report.network.isUnmeteredWifi)
 
-        val cloudStatusSummary = when {
-            !preferences.cloudProcessingEnabled ->
-                "المعالجة السحابية مغلقة (خصوصية كاملة • بدون استهلاك إنترنت)."
-            !report.network.isConnected ->
-                "المعالجة السحابية مفعلة، لكن لا يوجد اتصال حالياً — سيعتمد التطبيق على المعالجة المحلية."
-            preferences.wifiOnlyForCloud && !report.network.isUnmeteredWifi ->
-                "المعالجة السحابية تنتظر اتصال Wi-Fi لحماية باقة البيانات."
-            else ->
-                "المعالجة السحابية جاهزة للخوارزميات الثقيلة عند الحاجة."
+        val cloudStatusKey = when {
+            !preferences.cloudProcessingEnabled -> CloudStatusKey.DISABLED_BY_USER
+            !report.network.isConnected -> CloudStatusKey.NO_NETWORK
+            preferences.wifiOnlyForCloud && !report.network.isUnmeteredWifi -> CloudStatusKey.WAITING_FOR_WIFI
+            else -> CloudStatusKey.READY
         }
 
         val decisions = buildList {
-            // 1. Noise Reduction
             add(decideDenoise(tier, gpuAvailable, preferences))
-
-            // 2. Edge-preserving Clarity
             add(decideClarity(tier, gpuAvailable))
-
-            // 3. Adaptive Tone Balance
             add(decideToneBalance(tier, gpuAvailable))
-
-            // 4. Natural Color Contrast
             add(decideColorContrast(gpuAvailable))
-
-            // 5. Multi-frame Low Light / HDR
             add(decideMultiFrame(tier, gpuAvailable, report, preferences))
-
-            // 6. RAW Computational Pipeline
             add(decideRawPipeline(report, gpuAvailable))
-
-            // 7. Deep AI Denoise (heaviest workload)
             add(decideDeepAiDenoise(tier, gpuAvailable, report, preferences))
         }
 
@@ -66,7 +49,7 @@ class AdaptiveProcessingEngine {
             cameraScore = cameraScore,
             computeScore = computeScore,
             cloudAllowedNow = cloudAllowedNow,
-            cloudStatusSummaryAr = cloudStatusSummary,
+            cloudStatusKey = cloudStatusKey,
             decisions = decisions
         )
     }
@@ -144,11 +127,10 @@ class AdaptiveProcessingEngine {
             gpuAvailable -> ExecutionTarget.ON_DEVICE_GPU
             else -> ExecutionTarget.ON_DEVICE_CPU
         }
-        val reason = when (target) {
-            ExecutionTarget.ON_DEVICE_GPU ->
-                "يعمل محلياً عبر معالج الرسوميات لتقليل التشويش بسرعة وبدون استهلاك إنترنت."
-            else ->
-                "يعمل محلياً بنسخة خفيفة على المعالج للحفاظ على سرعة الالتقاط."
+        val reason = if (target == ExecutionTarget.ON_DEVICE_GPU) {
+            DecisionReasonKey.DENOISE_GPU_LOCAL
+        } else {
+            DecisionReasonKey.DENOISE_CPU_LOCAL
         }
         return AlgorithmDecision(AlgorithmId.LUMA_CHROMA_DENOISE, target, reason)
     }
@@ -159,8 +141,11 @@ class AdaptiveProcessingEngine {
         } else {
             ExecutionTarget.ON_DEVICE_CPU
         }
-        val reason = "تحسين وضوح الحواف الحقيقية فقط (بدون هالات مزعجة) محلياً بالكامل."
-        return AlgorithmDecision(AlgorithmId.EDGE_PRESERVING_CLARITY, target, reason)
+        return AlgorithmDecision(
+            AlgorithmId.EDGE_PRESERVING_CLARITY,
+            target,
+            DecisionReasonKey.CLARITY_LOCAL
+        )
     }
 
     private fun decideToneBalance(tier: DeviceTier, gpuAvailable: Boolean): AlgorithmDecision {
@@ -169,16 +154,19 @@ class AdaptiveProcessingEngine {
         } else {
             ExecutionTarget.ON_DEVICE_CPU
         }
-        val reason = "موازنة الإضاءة والظلال محلياً لإخراج صورة نقية ومريحة للعين."
-        return AlgorithmDecision(AlgorithmId.ADAPTIVE_TONE_BALANCE, target, reason)
+        return AlgorithmDecision(
+            AlgorithmId.ADAPTIVE_TONE_BALANCE,
+            target,
+            DecisionReasonKey.TONE_BALANCE_LOCAL
+        )
     }
 
     private fun decideColorContrast(gpuAvailable: Boolean): AlgorithmDecision {
         val target = if (gpuAvailable) ExecutionTarget.ON_DEVICE_GPU else ExecutionTarget.ON_DEVICE_CPU
         return AlgorithmDecision(
-            algorithm = AlgorithmId.NATURAL_COLOR_CONTRAST,
-            target = target,
-            reasonAr = "ضبط تباين الألوان والتشبع الطبيعي لحظياً على الجهاز."
+            AlgorithmId.NATURAL_COLOR_CONTRAST,
+            target,
+            DecisionReasonKey.COLOR_CONTRAST_LOCAL
         )
     }
 
@@ -194,15 +182,15 @@ class AdaptiveProcessingEngine {
                 algorithm = AlgorithmId.MULTI_FRAME_LOW_LIGHT,
                 report = report,
                 preferences = preferences,
-                cloudReason = "الكاميرا لا تدعم التقاط متتابع قوي — يمكن تحسين اللقطات الليلية سحابياً بموافقتك.",
-                optOutReason = "تم اختيار المعالجة المحلية: سيُستخدم تحسين إضاءة فردي بدون دمج ثقيل."
+                cloudReason = DecisionReasonKey.MULTI_FRAME_CLOUD_RECOMMENDED,
+                optOutReason = DecisionReasonKey.MULTI_FRAME_OPTED_OUT
             )
         }
         val target = if (gpuAvailable) ExecutionTarget.ON_DEVICE_GPU else ExecutionTarget.ON_DEVICE_CPU
         return AlgorithmDecision(
-            algorithm = AlgorithmId.MULTI_FRAME_LOW_LIGHT,
-            target = target,
-            reasonAr = "جهازك يدعم دمج إطارات محلياً لرفع جودة الإضاءة الضعيفة وتقليل التشويش."
+            AlgorithmId.MULTI_FRAME_LOW_LIGHT,
+            target,
+            DecisionReasonKey.MULTI_FRAME_LOCAL
         )
     }
 
@@ -212,16 +200,16 @@ class AdaptiveProcessingEngine {
     ): AlgorithmDecision {
         if (!report.anyRearSupportsRaw) {
             return AlgorithmDecision(
-                algorithm = AlgorithmId.RAW_COMPUTATIONAL_PIPELINE,
-                target = ExecutionTarget.UNSUPPORTED,
-                reasonAr = "النظام لا يتيح التصوير بصيغة RAW لتطبيقات الطرف الثالث — سيعتمد التطبيق على YUV/JPEG."
+                AlgorithmId.RAW_COMPUTATIONAL_PIPELINE,
+                ExecutionTarget.UNSUPPORTED,
+                DecisionReasonKey.RAW_UNSUPPORTED
             )
         }
         val target = if (gpuAvailable) ExecutionTarget.ON_DEVICE_GPU else ExecutionTarget.ON_DEVICE_CPU
         return AlgorithmDecision(
-            algorithm = AlgorithmId.RAW_COMPUTATIONAL_PIPELINE,
-            target = target,
-            reasonAr = "الحساس يتيح RAW عبر Camera2 — تدرج لوني وتفاصيل أعلى محلياً."
+            AlgorithmId.RAW_COMPUTATIONAL_PIPELINE,
+            target,
+            DecisionReasonKey.RAW_LOCAL
         )
     }
 
@@ -236,24 +224,23 @@ class AdaptiveProcessingEngine {
                 preferences.qualityPreference != QualityPreference.MAX_QUALITY)
         ) {
             return AlgorithmDecision(
-                algorithm = AlgorithmId.DEEP_AI_DENOISE,
-                target = ExecutionTarget.ON_DEVICE_GPU,
-                reasonAr = "قوة المعالج والذاكرة كافية لتشغيل نموذج تنقية AI خفيف محلياً بدون إنترنت."
+                AlgorithmId.DEEP_AI_DENOISE,
+                ExecutionTarget.ON_DEVICE_GPU,
+                DecisionReasonKey.DEEP_AI_LOCAL
             )
         }
 
-        val cloudReason = when (tier) {
-            DeviceTier.UPPER_MID ->
-                "في وضع «أعلى جودة» يمكنك الاستعانة بالمعالجة السحابية لنموذج AI الأعمق."
-            else ->
-                "المعالجة العميقة بالذكاء الاصطناعي ثقيلة على العتاد — الأفضل تشغيلها سحابياً بموافقتك."
+        val cloudReason = if (tier == DeviceTier.UPPER_MID) {
+            DecisionReasonKey.DEEP_AI_CLOUD_UPPER_MID_MAX
+        } else {
+            DecisionReasonKey.DEEP_AI_CLOUD_RECOMMENDED
         }
         return cloudOrFallbackDecision(
             algorithm = AlgorithmId.DEEP_AI_DENOISE,
             report = report,
             preferences = preferences,
             cloudReason = cloudReason,
-            optOutReason = "بما أن المعالجة السحابية مغلقة، سيستخدم التطبيق تنقية محلية متوازنة."
+            optOutReason = DecisionReasonKey.DEEP_AI_OPTED_OUT
         )
     }
 
@@ -261,8 +248,8 @@ class AdaptiveProcessingEngine {
         algorithm: AlgorithmId,
         report: DeviceCapabilityReport,
         preferences: UserProcessingPreferences,
-        cloudReason: String,
-        optOutReason: String
+        cloudReason: DecisionReasonKey,
+        optOutReason: DecisionReasonKey
     ): AlgorithmDecision {
         return when {
             !preferences.cloudProcessingEnabled ->
@@ -271,13 +258,13 @@ class AdaptiveProcessingEngine {
                 AlgorithmDecision(
                     algorithm,
                     ExecutionTarget.WAITING_FOR_NETWORK,
-                    "لا يوجد اتصال بالإنترنت حالياً — سيعمل التطبيق محلياً حتى يتوفر اتصال."
+                    DecisionReasonKey.CLOUD_WAITING_FOR_NETWORK
                 )
             preferences.wifiOnlyForCloud && !report.network.isUnmeteredWifi ->
                 AlgorithmDecision(
                     algorithm,
                     ExecutionTarget.WAITING_FOR_WIFI,
-                    "مفعّل خيار «Wi-Fi فقط» لحماية باقتك — سيعمل محلياً مؤقتاً."
+                    DecisionReasonKey.CLOUD_WAITING_FOR_WIFI
                 )
             else ->
                 AlgorithmDecision(algorithm, ExecutionTarget.CLOUD_OPTIONAL, cloudReason)
@@ -291,14 +278,20 @@ class AdaptiveProcessingEngine {
     ): String = buildString {
         val p = report.processor
         appendLine("=== Liquid Glass Camera Capability Report ===")
-        appendLine("Device: ${p.brand} ${p.model} (${p.device}) | Android ${p.androidVersion} (SDK ${p.sdkInt})")
-        appendLine("SoC: ${p.socManufacturer} ${p.socModel} | Cores: ${p.cpuCores} | RAM: ${p.totalRamMb} MB (avail ${p.availableRamMb} MB)")
+        if (p.marketName.isNotBlank()) {
+            appendLine("Official Market Name: ${p.marketName}")
+        }
+        appendLine("Manufacturer: ${p.manufacturer} | Brand: ${p.brand} | Model: ${p.model} | Device: ${p.device}")
+        appendLine("Android: ${p.androidVersion} (SDK ${p.sdkInt})")
+        appendLine("SoC: ${p.socManufacturer.ifBlank { "N/A" }} ${p.socModel.ifBlank { "N/A" }} | Cores: ${p.cpuCores} | RAM: ${p.totalRamMb} MB (avail ${p.availableRamMb} MB)")
         appendLine("Vulkan level: ${p.vulkanHardwareLevel} | Vulkan 1.1: ${p.hasVulkan11} | GLES Ext: ${p.hasOpenGlEsExtensionPack}")
         appendLine("ABIs: ${p.supportedAbis.joinToString()}")
         appendLine("Network: connected=${report.network.isConnected}, unmeteredWifi=${report.network.isUnmeteredWifi}")
         appendLine("Tier: ${plan.tier.name} | Score: ${plan.totalScore}/100 (cam=${plan.cameraScore}, compute=${plan.computeScore})")
         appendLine("Cloud Opt-In: ${preferences.cloudProcessingEnabled} (wifiOnly=${preferences.wifiOnlyForCloud}, quality=${preferences.qualityPreference.name})")
-        report.probeError?.let { appendLine("Probe Error: $it") }
+        report.probeError?.let {
+            appendLine("Probe Error: ${it.name}${report.probeErrorDetail?.let { d -> " ($d)" } ?: ""}")
+        }
         appendLine("Cameras (${report.cameras.size}):")
         report.cameras.forEach { lens ->
             appendLine(

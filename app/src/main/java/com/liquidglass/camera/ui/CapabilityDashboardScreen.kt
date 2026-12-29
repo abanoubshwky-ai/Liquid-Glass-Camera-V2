@@ -67,7 +67,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.liquidglass.camera.core.capability.CameraFacing
 import com.liquidglass.camera.core.capability.CameraLensCapability
 import com.liquidglass.camera.core.capability.DeviceCapabilityReport
 import com.liquidglass.camera.core.capability.DeviceTier
@@ -76,45 +75,18 @@ import com.liquidglass.camera.core.policy.ExecutionTarget
 import com.liquidglass.camera.core.policy.ProcessingPlan
 import com.liquidglass.camera.core.policy.QualityPreference
 import com.liquidglass.camera.core.policy.UserProcessingPreferences
+import com.liquidglass.camera.ui.i18n.AppLanguage
+import com.liquidglass.camera.ui.i18n.AppStrings
+import com.liquidglass.camera.ui.i18n.stringsFor
 import com.liquidglass.camera.ui.theme.GlassPalette
 import java.util.Locale
 
-enum class ScanStepId(
-    val titleAr: String,
-    val scanningSubtitleAr: String,
-    val benefitTitleAr: String,
-    val benefitDescriptionAr: String
-) {
-    PROCESSOR_RAM(
-        titleAr = "المعالج والذاكرة",
-        scanningSubtitleAr = "بنفحص سرعة المعالج وحجم الرام...",
-        benefitTitleAr = "فايدة العنصر ده إيه؟",
-        benefitDescriptionAr = "بيحدد قدرة موبايلك على معالجة الصور محلياً بسرعة ومن غير ما يهنّج أو يسخن."
-    ),
-    CAMERAS(
-        titleAr = "الكاميرا والعدسات",
-        scanningSubtitleAr = "بنفحص العدسات المتاحة عبر Camera2...",
-        benefitTitleAr = "فايدة العنصر ده إيه؟",
-        benefitDescriptionAr = "بيوضح قد إيه النظام بيسمح للتطبيق يتحكم في الحساس (زي RAW والتحكم اليدوي والتثبيت البصري OIS)."
-    ),
-    GPU_GRAPHICS(
-        titleAr = "معالج الرسوميات (Vulkan)",
-        scanningSubtitleAr = "بنفحص دعم تسريع معالجة الصور...",
-        benefitTitleAr = "فايدة العنصر ده إيه؟",
-        benefitDescriptionAr = "الاعتماد على كارت الرسوميات بيخلّي تقليل التشويش وتحسين الوضوح والألوان أسرع بكتير ويوفّر في البطارية."
-    ),
-    NETWORK_PRIVACY(
-        titleAr = "الاتصال والخصوصية",
-        scanningSubtitleAr = "بنراجع نوع الشبكة وإعدادات السحابة...",
-        benefitTitleAr = "فايدة العنصر ده إيه؟",
-        benefitDescriptionAr = "عشان التطبيق يحمي خصوصيتك وباقتك: المعالجة السحابية مقفولة تلقائياً ومش بتشتغل غير بموافقتك."
-    ),
-    SMART_PLAN(
-        titleAr = "خطة معالجة الصور",
-        scanningSubtitleAr = "بنحدد أنسب تشغيل لكل خوارزمية...",
-        benefitTitleAr = "فايدة العنصر ده إيه؟",
-        benefitDescriptionAr = "بيحوّل نتيجة الفحص لخطة عملية: إيه اللي يشتغل محلياً على موبايلك وإيه اللي ممكن يستفيد من السحابة."
-    )
+enum class ScanStepId {
+    PROCESSOR_RAM,
+    CAMERAS,
+    GPU_GRAPHICS,
+    NETWORK_PRIVACY,
+    SMART_PLAN
 }
 
 enum class ScanStepState {
@@ -126,6 +98,8 @@ enum class ScanStepState {
 
 @Composable
 fun CapabilityDashboardScreen(
+    language: AppLanguage,
+    onLanguageChange: (AppLanguage) -> Unit,
     scanStates: Map<ScanStepId, ScanStepState>,
     isScanComplete: Boolean,
     report: DeviceCapabilityReport?,
@@ -137,6 +111,9 @@ fun CapabilityDashboardScreen(
     onRescan: () -> Unit,
     onCopyReport: () -> Unit
 ) {
+    val strings = remember(language) { stringsFor(language) }
+    val layoutDirection = if (language.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
+
     var expandedStep by remember { mutableStateOf<ScanStepId?>(null) }
     var copiedMessage by remember { mutableStateOf(false) }
 
@@ -150,7 +127,7 @@ fun CapabilityDashboardScreen(
         label = "scanProgress"
     )
 
-    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+    CompositionLocalProvider(LocalLayoutDirection provides layoutDirection) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -190,38 +167,45 @@ fun CapabilityDashboardScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .safeDrawingPadding(),
-                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 20.dp),
+                contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 20.dp, bottom = 96.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 item {
                     HeaderSection(
+                        strings = strings,
                         isScanComplete = isScanComplete,
                         completedCount = completedCount,
                         totalSteps = ScanStepId.entries.size,
-                        progress = animatedProgress
+                        progress = animatedProgress,
+                        onToggleLanguage = {
+                            copiedMessage = false
+                            onLanguageChange(language.toggled())
+                        }
                     )
                 }
 
-                // Final Result Hero Summary (appears smoothly once scan finishes)
                 item {
                     AnimatedVisibility(
                         visible = isScanComplete && report != null && plan != null,
                         enter = fadeIn(tween(380)) + expandVertically(tween(420))
                     ) {
                         if (report != null && plan != null) {
-                            FinalResultSummaryCard(report = report, plan = plan)
+                            FinalResultSummaryCard(
+                                strings = strings,
+                                report = report,
+                                plan = plan
+                            )
                         }
                     }
                 }
 
-                // Section label after scan completes
                 item {
                     AnimatedVisibility(
                         visible = isScanComplete,
                         enter = fadeIn(tween(320))
                     ) {
                         Text(
-                            text = "نتائج الفحص (اضغط على أي عنصر للتفاصيل)",
+                            text = strings.resultsSectionTitle,
                             color = GlassPalette.TextSecondary,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -230,7 +214,6 @@ fun CapabilityDashboardScreen(
                     }
                 }
 
-                // Interactive step-by-step cards: minimal while scanning, expandable after completion
                 items(
                     count = ScanStepId.entries.size,
                     key = { index -> ScanStepId.entries[index].name }
@@ -240,12 +223,13 @@ fun CapabilityDashboardScreen(
                     val isExpanded = isScanComplete && expandedStep == step
 
                     ScanStepCard(
+                        strings = strings,
                         step = step,
                         state = state,
                         isScanComplete = isScanComplete,
                         isExpanded = isExpanded,
                         shortResult = if (isScanComplete && report != null && plan != null) {
-                            shortResultFor(step, report, plan, preferences)
+                            shortResultFor(strings, step, report, plan, preferences)
                         } else {
                             null
                         },
@@ -257,6 +241,7 @@ fun CapabilityDashboardScreen(
                         expandedContent = {
                             if (report != null && plan != null) {
                                 ExpandedStepDetails(
+                                    strings = strings,
                                     step = step,
                                     report = report,
                                     plan = plan,
@@ -267,7 +252,6 @@ fun CapabilityDashboardScreen(
                     )
                 }
 
-                // Privacy & Cloud opt-in controls (revealed cleanly after scan)
                 item {
                     AnimatedVisibility(
                         visible = isScanComplete && plan != null,
@@ -277,6 +261,7 @@ fun CapabilityDashboardScreen(
                             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                 Spacer(modifier = Modifier.height(2.dp))
                                 UserControlCard(
+                                    strings = strings,
                                     preferences = preferences,
                                     plan = plan,
                                     onCloudToggle = onCloudToggle,
@@ -284,6 +269,7 @@ fun CapabilityDashboardScreen(
                                     onQualityChange = onQualityChange
                                 )
                                 BottomActionsRow(
+                                    strings = strings,
                                     copiedMessage = copiedMessage,
                                     onCopyReport = {
                                         onCopyReport()
@@ -306,10 +292,12 @@ fun CapabilityDashboardScreen(
 
 @Composable
 private fun HeaderSection(
+    strings: AppStrings,
     isScanComplete: Boolean,
     completedCount: Int,
     totalSteps: Int,
-    progress: Float
+    progress: Float,
+    onToggleLanguage: () -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -322,18 +310,18 @@ private fun HeaderSection(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Liquid Glass Camera",
+                    text = strings.appTitle,
                     color = GlassPalette.TextPrimary,
-                    fontSize = 23.sp,
+                    fontSize = 22.sp,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
                     text = if (isScanComplete) {
-                        "اكتمل فحص إمكانيات هاتفك بنجاح"
+                        strings.scanCompleteHeaderSubtitle
                     } else {
-                        "جاري فحص إمكانيات هاتفك..."
+                        strings.scanningHeaderSubtitle
                     },
                     color = if (isScanComplete) GlassPalette.AccentSuccess else GlassPalette.TextSecondary,
                     fontSize = 13.sp,
@@ -341,21 +329,43 @@ private fun HeaderSection(
                 )
             }
 
-            Surface(
-                shape = RoundedCornerShape(50),
-                color = if (isScanComplete) GlassPalette.AccentSuccessSoft else GlassPalette.AccentPrimarySoft,
-                border = BorderStroke(
-                    1.dp,
-                    if (isScanComplete) Color(0xFFA7F3D0) else Color(0xFFBAE6FD)
-                )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "$completedCount / $totalSteps",
-                    color = if (isScanComplete) GlassPalette.AccentSuccess else GlassPalette.AccentPrimary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
-                )
+                Surface(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .clickable(onClick = onToggleLanguage),
+                    shape = RoundedCornerShape(50),
+                    color = Color.White,
+                    border = BorderStroke(1.dp, GlassPalette.GlassBorderStrong)
+                ) {
+                    Text(
+                        text = strings.switchLanguageButtonLabel,
+                        color = GlassPalette.TextPrimary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = if (isScanComplete) GlassPalette.AccentSuccessSoft else GlassPalette.AccentPrimarySoft,
+                    border = BorderStroke(
+                        1.dp,
+                        if (isScanComplete) Color(0xFFA7F3D0) else Color(0xFFBAE6FD)
+                    )
+                ) {
+                    Text(
+                        text = "$completedCount / $totalSteps",
+                        color = if (isScanComplete) GlassPalette.AccentSuccess else GlassPalette.AccentPrimary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
             }
         }
 
@@ -375,6 +385,7 @@ private fun HeaderSection(
 
 @Composable
 private fun FinalResultSummaryCard(
+    strings: AppStrings,
     report: DeviceCapabilityReport,
     plan: ProcessingPlan
 ) {
@@ -401,7 +412,6 @@ private fun FinalResultSummaryCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Crisp Score Ring
             Box(
                 modifier = Modifier.size(72.dp),
                 contentAlignment = Alignment.Center
@@ -436,7 +446,7 @@ private fun FinalResultSummaryCard(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "من 100",
+                        text = strings.outOfHundred,
                         color = GlassPalette.TextMuted,
                         fontSize = 10.sp
                     )
@@ -445,21 +455,30 @@ private fun FinalResultSummaryCard(
 
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(5.dp)
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 StatusPill(
-                    text = plan.tier.labelAr,
+                    text = strings.tierLabel(plan.tier),
                     textColor = tierColor,
                     bgColor = tierSoftBg
                 )
+                // Show exact unmodified factory model name
                 Text(
-                    text = "${p.brand.replaceFirstChar { it.titlecase(Locale.ROOT) }} ${p.model}",
+                    text = p.officialDisplayName,
                     color = GlassPalette.TextPrimary,
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Bold
                 )
+                // Also show raw Build.MODEL when distinct from official marketing name
+                if (p.marketName.isNotBlank() && p.model.isNotBlank() && p.marketName != p.model) {
+                    Text(
+                        text = "${strings.labelModelCode}: ${p.model}",
+                        color = GlassPalette.TextMuted,
+                        fontSize = 11.sp
+                    )
+                }
                 Text(
-                    text = plan.tier.summaryAr,
+                    text = strings.tierSummary(plan.tier),
                     color = GlassPalette.TextSecondary,
                     fontSize = 12.sp,
                     lineHeight = 18.sp
@@ -471,6 +490,7 @@ private fun FinalResultSummaryCard(
 
 @Composable
 private fun ScanStepCard(
+    strings: AppStrings,
     step: ScanStepId,
     state: ScanStepState,
     isScanComplete: Boolean,
@@ -520,7 +540,7 @@ private fun ScanStepCard(
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text(
-                    text = step.titleAr,
+                    text = strings.stepTitle(step),
                     color = if (state == ScanStepState.PENDING) {
                         GlassPalette.TextMuted
                     } else {
@@ -536,10 +556,10 @@ private fun ScanStepCard(
 
                 val subtitle = when {
                     isScanComplete && shortResult != null -> shortResult
-                    state == ScanStepState.SCANNING -> step.scanningSubtitleAr
-                    state == ScanStepState.DONE -> "تم الفحص بنجاح"
-                    state == ScanStepState.WARNING -> "يحتاج مراجعة"
-                    else -> "في انتظار الدور..."
+                    state == ScanStepState.SCANNING -> strings.stepScanningSubtitle(step)
+                    state == ScanStepState.DONE -> strings.doneStatus
+                    state == ScanStepState.WARNING -> strings.warningStatus
+                    else -> strings.pendingStatus
                 }
                 Text(
                     text = subtitle,
@@ -566,7 +586,6 @@ private fun ScanStepCard(
             HorizontalDivider(color = GlassPalette.Divider)
             Spacer(modifier = Modifier.height(12.dp))
 
-            // Benefit explanation
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(14.dp),
@@ -578,13 +597,13 @@ private fun ScanStepCard(
                     verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     Text(
-                        text = step.benefitTitleAr,
+                        text = strings.benefitTitle,
                         color = GlassPalette.AccentPrimary,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = step.benefitDescriptionAr,
+                        text = strings.stepBenefitDescription(step),
                         color = GlassPalette.TextSecondary,
                         fontSize = 12.sp,
                         lineHeight = 18.sp
@@ -595,7 +614,7 @@ private fun ScanStepCard(
             Spacer(modifier = Modifier.height(10.dp))
 
             Text(
-                text = "نتيجة الفحص على جهازك:",
+                text = strings.deviceResultTitle,
                 color = GlassPalette.TextPrimary,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold
@@ -719,28 +738,32 @@ private fun ChevronIcon(expanded: Boolean, color: Color) {
 }
 
 private fun shortResultFor(
+    strings: AppStrings,
     step: ScanStepId,
     report: DeviceCapabilityReport,
     plan: ProcessingPlan,
     preferences: UserProcessingPreferences
 ): String = when (step) {
     ScanStepId.PROCESSOR_RAM ->
-        "${String.format(Locale.US, "%.1f GB", report.processor.totalRamGb)} رام • ${report.processor.cpuCores} أنوية"
+        strings.ramAndCoresSummary(
+            String.format(Locale.US, "%.1f GB", report.processor.totalRamGb),
+            report.processor.cpuCores
+        )
     ScanStepId.CAMERAS ->
-        if (report.cameras.isEmpty()) "لم يتم العثور على عدسات"
-        else "${report.cameras.size} عدسات • أعلى مستوى ${report.bestCameraHardwareLevel.name}"
+        strings.camerasSummary(report.cameras.size, report.bestCameraHardwareLevel.name)
     ScanStepId.GPU_GRAPHICS ->
         when {
-            report.processor.hasVulkan11 -> "يدعم Vulkan 1.1+ (ممتاز)"
-            report.processor.vulkanHardwareLevel >= 0 -> "يدعم Vulkan L${report.processor.vulkanHardwareLevel}"
-            report.processor.hasOpenGlEsExtensionPack -> "يدعم OpenGL ES المتقدم"
-            else -> "يعتمد على المعالج (CPU)"
+            report.processor.hasVulkan11 -> strings.vulkan11SupportedSummary()
+            report.processor.vulkanHardwareLevel >= 0 ->
+                strings.vulkanLevelSummary(report.processor.vulkanHardwareLevel)
+            report.processor.hasOpenGlEsExtensionPack -> strings.glesSummary
+            else -> strings.cpuFallbackSummary
         }
     ScanStepId.NETWORK_PRIVACY ->
         when {
-            !preferences.cloudProcessingEnabled -> "المعالجة السحابية مغلقة (خصوصية كاملة)"
-            plan.cloudAllowedNow -> "السحابة جاهزة بموافقتك"
-            else -> "السحابة مؤجّلة (تنتظر اتصال مناسب)"
+            !preferences.cloudProcessingEnabled -> strings.networkOffPrivacySummary
+            plan.cloudAllowedNow -> strings.networkReadySummary
+            else -> strings.networkDeferredSummary
         }
     ScanStepId.SMART_PLAN -> {
         val localCount = plan.decisions.count {
@@ -748,12 +771,13 @@ private fun shortResultFor(
                 it.target == ExecutionTarget.ON_DEVICE_CPU ||
                 it.target == ExecutionTarget.OPTED_OUT_LOCAL_FALLBACK
         }
-        "$localCount من ${plan.decisions.size} خوارزميات تعمل محلياً"
+        strings.localAlgorithmsSummary(localCount, plan.decisions.size)
     }
 }
 
 @Composable
 private fun ExpandedStepDetails(
+    strings: AppStrings,
     step: ScanStepId,
     report: DeviceCapabilityReport,
     plan: ProcessingPlan,
@@ -763,33 +787,52 @@ private fun ExpandedStepDetails(
     when (step) {
         ScanStepId.PROCESSOR_RAM -> {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                DetailRow("الموديل", "${p.brand} ${p.model} (${p.device})")
-                DetailRow("المعالج (SoC)", "${p.socManufacturer} ${p.socModel}")
-                DetailRow("نظام أندرويد", "Android ${p.androidVersion} (SDK ${p.sdkInt})")
-                DetailRow("الأنوية", "${p.cpuCores} أنوية")
-                DetailRow("إجمالي الرام", String.format(Locale.US, "%.1f GB (%d MB)", p.totalRamGb, p.totalRamMb))
-                DetailRow("المتاح حالياً", String.format(Locale.US, "%.1f GB", p.availableRamMb / 1024.0))
-                DetailRow("معمارية المعالج", p.supportedAbis.joinToString(", "))
+                if (p.marketName.isNotBlank()) {
+                    DetailRow(strings.labelOfficialName, p.marketName)
+                }
+                DetailRow(strings.labelModelCode, p.model.ifBlank { strings.unavailable })
+                DetailRow(strings.labelManufacturer, p.manufacturer.ifBlank { strings.unavailable })
+                DetailRow(strings.labelBrand, p.brand.ifBlank { strings.unavailable })
+                DetailRow(strings.labelCodename, p.device.ifBlank { strings.unavailable })
+                DetailRow(
+                    strings.labelSoc,
+                    listOf(p.socManufacturer, p.socModel)
+                        .filter { it.isNotBlank() }
+                        .joinToString(" ")
+                        .ifBlank { strings.unavailable }
+                )
+                DetailRow(strings.labelAndroidVersion, "Android ${p.androidVersion} (SDK ${p.sdkInt})")
+                DetailRow(strings.labelCpuCores, strings.coresCount(p.cpuCores))
+                DetailRow(
+                    strings.labelTotalRam,
+                    String.format(Locale.US, "%.1f GB (%d MB)", p.totalRamGb, p.totalRamMb)
+                )
+                DetailRow(
+                    strings.labelAvailableRam,
+                    String.format(Locale.US, "%.1f GB", p.availableRamMb / 1024.0)
+                )
+                DetailRow(strings.labelAbi, p.supportedAbis.joinToString(", "))
             }
         }
 
         ScanStepId.CAMERAS -> {
-            if (report.probeError != null) {
+            val probeError = report.probeError
+            if (probeError != null) {
                 Text(
-                    text = "تعذر قراءة بيانات الكاميرا: ${report.probeError}",
+                    text = strings.probeErrorText(probeError, report.probeErrorDetail),
                     color = GlassPalette.AccentWarning,
                     fontSize = 12.sp
                 )
             } else if (report.cameras.isEmpty()) {
                 Text(
-                    text = "لم يتم اكتشاف أي عدسة كاميرا على هذا الجهاز.",
+                    text = strings.cameraNoLenses,
                     color = GlassPalette.TextSecondary,
                     fontSize = 12.sp
                 )
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     report.cameras.forEach { lens ->
-                        CameraLensDetailBox(lens)
+                        CameraLensDetailBox(strings = strings, lens = lens)
                     }
                 }
             }
@@ -798,31 +841,47 @@ private fun ExpandedStepDetails(
         ScanStepId.GPU_GRAPHICS -> {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 DetailRow(
-                    "دعم Vulkan",
-                    if (p.vulkanHardwareLevel >= 0) "متاح (Level ${p.vulkanHardwareLevel})" else "غير مدعوم"
+                    strings.labelVulkanSupport,
+                    if (p.vulkanHardwareLevel >= 0) {
+                        strings.vulkanLevelValue(p.vulkanHardwareLevel)
+                    } else {
+                        strings.vulkanUnsupported
+                    }
                 )
-                DetailRow("إصدار Vulkan 1.1+", if (p.hasVulkan11) "نعم ✓" else "لا")
-                DetailRow("OpenGL ES Ext Pack", if (p.hasOpenGlEsExtensionPack) "نعم ✓" else "لا")
-                DetailRow("تقييم الأداء والعتاد", "${plan.computeScore} / 50")
+                DetailRow(strings.labelVulkan11, if (p.hasVulkan11) strings.yesCheck else strings.no)
+                DetailRow(
+                    strings.labelGlesExtPack,
+                    if (p.hasOpenGlEsExtensionPack) strings.yesCheck else strings.no
+                )
+                DetailRow(strings.labelComputeScore, "${plan.computeScore} / 50")
             }
         }
 
         ScanStepId.NETWORK_PRIVACY -> {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                DetailRow("حالة الإنترنت", if (report.network.isConnected) "متصل" else "غير متصل")
-                DetailRow("نوع الاتصال", if (report.network.isUnmeteredWifi) "Wi-Fi (غير محدود)" else "بيانات موبايل / غير متصل")
                 DetailRow(
-                    "المعالجة السحابية",
-                    if (preferences.cloudProcessingEnabled) "مفعّلة بموافقتك" else "مغلقة افتراضياً"
+                    strings.labelInternetStatus,
+                    if (report.network.isConnected) strings.connected else strings.disconnected
                 )
-                DetailRow("حماية الباقة (Wi-Fi فقط)", if (preferences.wifiOnlyForCloud) "مفعّلة ✓" else "غير مفعّلة")
+                DetailRow(
+                    strings.labelConnectionType,
+                    if (report.network.isUnmeteredWifi) strings.wifiUnmetered else strings.mobileOrOffline
+                )
+                DetailRow(
+                    strings.labelCloudProcessing,
+                    if (preferences.cloudProcessingEnabled) strings.cloudEnabledByUser else strings.cloudDisabledDefault
+                )
+                DetailRow(
+                    strings.labelWifiGuard,
+                    if (preferences.wifiOnlyForCloud) strings.enabledCheck else strings.disabled
+                )
             }
         }
 
         ScanStepId.SMART_PLAN -> {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 plan.decisions.forEach { decision ->
-                    DecisionDetailRow(decision)
+                    DecisionDetailRow(strings = strings, decision = decision)
                 }
             }
         }
@@ -852,13 +911,10 @@ private fun DetailRow(label: String, value: String) {
 }
 
 @Composable
-private fun CameraLensDetailBox(lens: CameraLensCapability) {
-    val facingLabel = when (lens.facing) {
-        CameraFacing.BACK -> "خلفية"
-        CameraFacing.FRONT -> "أمامية"
-        CameraFacing.EXTERNAL -> "خارجية"
-        CameraFacing.UNKNOWN -> "غير معروفة"
-    }
+private fun CameraLensDetailBox(
+    strings: AppStrings,
+    lens: CameraLensCapability
+) {
     val mpText = if (lens.maxMegapixels > 0.0) {
         String.format(Locale.US, "%.1f MP", lens.maxMegapixels)
     } else {
@@ -870,12 +926,12 @@ private fun CameraLensDetailBox(lens: CameraLensCapability) {
 
     val flags = buildList {
         if (lens.supportsRaw) add("RAW")
-        if (lens.supportsManualSensor) add("تحكم يدوي")
+        if (lens.supportsManualSensor) add(strings.manualControlFlag)
         if (lens.supportsBurstCapture) add("Burst")
         if (lens.hasOis) add("OIS")
         if (lens.supportsYuvReprocessing) add("YUV Reproc")
         if (lens.isLogicalMultiCamera) add("Logical")
-    }.ifEmpty { listOf("أساسية") }
+    }.ifEmpty { listOf(strings.basicOnly) }
 
     val goodLevel = lens.hardwareLevel.rank >= 3
 
@@ -895,19 +951,19 @@ private fun CameraLensDetailBox(lens: CameraLensCapability) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "عدسة ID ${lens.cameraId} • $facingLabel",
+                    text = strings.lensTitle(lens.cameraId, lens.facing),
                     color = GlassPalette.TextPrimary,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold
                 )
                 StatusPill(
-                    text = lens.hardwareLevel.name,
+                    text = strings.hardwareLevelLabel(lens.hardwareLevel),
                     textColor = if (goodLevel) GlassPalette.AccentSuccess else GlassPalette.AccentWarning,
                     bgColor = if (goodLevel) GlassPalette.AccentSuccessSoft else GlassPalette.AccentWarningSoft
                 )
             }
             Text(
-                text = "الدقة القصوى: $mpText • فتحة العدسة: $apertureText",
+                text = strings.lensMetrics(mpText, apertureText),
                 color = GlassPalette.TextSecondary,
                 fontSize = 11.sp
             )
@@ -922,7 +978,10 @@ private fun CameraLensDetailBox(lens: CameraLensCapability) {
 }
 
 @Composable
-private fun DecisionDetailRow(decision: AlgorithmDecision) {
+private fun DecisionDetailRow(
+    strings: AppStrings,
+    decision: AlgorithmDecision
+) {
     val (textColor, bgColor) = when (decision.target) {
         ExecutionTarget.ON_DEVICE_GPU, ExecutionTarget.ON_DEVICE_CPU ->
             GlassPalette.AccentSuccess to GlassPalette.AccentSuccessSoft
@@ -952,7 +1011,7 @@ private fun DecisionDetailRow(decision: AlgorithmDecision) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = decision.algorithm.titleAr,
+                    text = strings.algorithmTitle(decision.algorithm),
                     color = GlassPalette.TextPrimary,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -960,13 +1019,13 @@ private fun DecisionDetailRow(decision: AlgorithmDecision) {
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 StatusPill(
-                    text = decision.target.badgeAr,
+                    text = strings.executionTargetBadge(decision.target),
                     textColor = textColor,
                     bgColor = bgColor
                 )
             }
             Text(
-                text = decision.reasonAr,
+                text = strings.decisionReason(decision.reasonKey),
                 color = GlassPalette.TextSecondary,
                 fontSize = 11.sp,
                 lineHeight = 16.sp
@@ -977,6 +1036,7 @@ private fun DecisionDetailRow(decision: AlgorithmDecision) {
 
 @Composable
 private fun UserControlCard(
+    strings: AppStrings,
     preferences: UserProcessingPreferences,
     plan: ProcessingPlan,
     onCloudToggle: (Boolean) -> Unit,
@@ -985,7 +1045,7 @@ private fun UserControlCard(
 ) {
     GlassCard {
         Text(
-            text = "إعدادات الخصوصية والمعالجة",
+            text = strings.privacyCardTitle,
             color = GlassPalette.TextPrimary,
             fontSize = 15.sp,
             fontWeight = FontWeight.Bold
@@ -999,13 +1059,13 @@ private fun UserControlCard(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "السماح بالمعالجة السحابية (اختياري)",
+                    text = strings.cloudToggleTitle,
                     color = GlassPalette.TextPrimary,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium
                 )
                 Text(
-                    text = "لن تُرفع أي صورة للإنترنت إلا عند تفعيلك للخيار.",
+                    text = strings.cloudToggleSubtitle,
                     color = GlassPalette.TextMuted,
                     fontSize = 11.sp
                 )
@@ -1033,12 +1093,12 @@ private fun UserControlCard(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "استخدام Wi-Fi فقط",
+                            text = strings.wifiOnlyTitle,
                             color = GlassPalette.TextPrimary,
                             fontSize = 13.sp
                         )
                         Text(
-                            text = "لحماية باقة بيانات الموبايل.",
+                            text = strings.wifiOnlySubtitle,
                             color = GlassPalette.TextMuted,
                             fontSize = 11.sp
                         )
@@ -1060,14 +1120,14 @@ private fun UserControlCard(
 
         Spacer(modifier = Modifier.height(8.dp))
         Text(
-            text = plan.cloudStatusSummaryAr,
+            text = strings.cloudStatusMessage(plan.cloudStatusKey),
             color = if (plan.cloudAllowedNow) GlassPalette.AccentSuccess else GlassPalette.TextSecondary,
             fontSize = 12.sp
         )
 
         Spacer(modifier = Modifier.height(12.dp))
         Text(
-            text = "الأسلوب المفضّل",
+            text = strings.qualityPreferenceTitle,
             color = GlassPalette.TextPrimary,
             fontSize = 13.sp,
             fontWeight = FontWeight.Medium
@@ -1097,7 +1157,7 @@ private fun UserControlCard(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = option.labelAr,
+                            text = strings.qualityLabel(option),
                             color = if (selected) Color.White else GlassPalette.TextSecondary,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold
@@ -1111,6 +1171,7 @@ private fun UserControlCard(
 
 @Composable
 private fun BottomActionsRow(
+    strings: AppStrings,
     copiedMessage: Boolean,
     onCopyReport: () -> Unit,
     onRescan: () -> Unit
@@ -1131,7 +1192,7 @@ private fun BottomActionsRow(
             )
         ) {
             Text(
-                text = if (copiedMessage) "تم نسخ التقرير ✓" else "نسخ تقرير الجهاز",
+                text = if (copiedMessage) strings.reportCopied else strings.copyReport,
                 fontWeight = FontWeight.SemiBold
             )
         }
@@ -1145,7 +1206,7 @@ private fun BottomActionsRow(
                 contentColor = GlassPalette.TextPrimary
             )
         ) {
-            Text(text = "إعادة الفحص")
+            Text(text = strings.rescan)
         }
     }
 }

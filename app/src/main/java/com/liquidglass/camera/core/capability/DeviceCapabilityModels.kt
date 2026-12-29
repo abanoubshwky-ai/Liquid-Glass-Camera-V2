@@ -7,32 +7,25 @@ enum class CameraFacing {
     UNKNOWN
 }
 
-enum class CameraHardwareLevel(val rank: Int, val labelAr: String) {
-    UNKNOWN(0, "غير معروف"),
-    LEGACY(1, "Legacy (أساسي جداً)"),
-    LIMITED(2, "Limited (محدود)"),
-    FULL(3, "Full (كامل)"),
-    LEVEL_3(4, "Level 3 (احترافي)"),
-    EXTERNAL(2, "External (خارجية)")
+enum class CameraHardwareLevel(val rank: Int) {
+    UNKNOWN(0),
+    LEGACY(1),
+    LIMITED(2),
+    FULL(3),
+    LEVEL_3(4),
+    EXTERNAL(2)
 }
 
-enum class DeviceTier(val labelAr: String, val summaryAr: String) {
-    ECONOMY(
-        labelAr = "فئة اقتصادية",
-        summaryAr = "معالجة محلية خفيفة للحفاظ على السرعة، مع اقتراح السحابة اختيارياً للصور الصعبة."
-    ),
-    MID_RANGE(
-        labelAr = "فئة متوسطة",
-        summaryAr = "معالجة ذكية متوازنة محلياً، مع خيار سحابي لتحسين الإضاءة المنخفضة والتنقية العميقة."
-    ),
-    UPPER_MID(
-        labelAr = "فئة متوسطة عليا (قوية)",
-        summaryAr = "أغلب خوارزميات التنقية والوضوح وتوازن الألوان تعمل محلياً بكفاءة عالية جداً."
-    ),
-    FLAGSHIP(
-        labelAr = "فئة رائدة",
-        summaryAr = "كامل خط المعالجة المتقدم يعمل محلياً بأعلى جودة وسرعة بدون حاجة غالباً للإنترنت."
-    )
+enum class DeviceTier {
+    ECONOMY,
+    MID_RANGE,
+    UPPER_MID,
+    FLAGSHIP
+}
+
+enum class CameraProbeError {
+    MANAGER_UNAVAILABLE,
+    ACCESS_FAILED
 }
 
 data class CameraLensCapability(
@@ -60,6 +53,7 @@ data class ProcessorCapability(
     val manufacturer: String,
     val brand: String,
     val model: String,
+    val marketName: String = "",
     val device: String,
     val androidVersion: String,
     val sdkInt: Int,
@@ -76,6 +70,19 @@ data class ProcessorCapability(
 ) {
     val totalRamGb: Double
         get() = totalRamMb / 1024.0
+
+    /**
+     * Exact unmodified factory device name: prefers read-only manufacturer market name
+     * (never user-editable device_name settings), falling back to raw Build values untouched.
+     */
+    val officialDisplayName: String
+        get() = when {
+            marketName.isNotBlank() -> marketName
+            brand.isNotBlank() && model.isNotBlank() &&
+                !model.startsWith(brand, ignoreCase = true) -> "$brand $model"
+            model.isNotBlank() -> model
+            else -> manufacturer
+        }
 }
 
 data class NetworkStatus(
@@ -87,7 +94,8 @@ data class DeviceCapabilityReport(
     val processor: ProcessorCapability,
     val cameras: List<CameraLensCapability>,
     val network: NetworkStatus,
-    val probeError: String? = null
+    val probeError: CameraProbeError? = null,
+    val probeErrorDetail: String? = null
 ) {
     val bestRearCamera: CameraLensCapability?
         get() = cameras
