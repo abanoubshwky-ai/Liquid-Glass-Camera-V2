@@ -112,6 +112,8 @@ fun ImageLabScreen(
     var selectedPreset by remember { mutableStateOf(EnhancementPreset.AUTO_ADAPTIVE) }
     var params by remember { mutableStateOf(EnhancementParams()) }
     var isProcessing by remember { mutableStateOf(false) }
+    var isLoadingUri by remember { mutableStateOf(false) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
     var saveFeedback by remember { mutableStateOf<String?>(null) }
     var splitFraction by remember { mutableFloatStateOf(0.5f) }
 
@@ -123,55 +125,115 @@ fun ImageLabScreen(
     ) {
         scope.launch {
             isProcessing = true
+            errorMessage = null
             saveFeedback = null
-            val resolvedParams = if (preset == EnhancementPreset.CUSTOM || scene == null) {
-                activeParams.clamped()
-            } else {
-                AdaptiveEnhancementPolicy.selectParams(
-                    preset = preset,
-                    scene = scene,
-                    tier = deviceTier,
-                    qualityPreference = qualityPreference
-                )
+            try {
+                val resolvedParams = if (preset == EnhancementPreset.CUSTOM || scene == null) {
+                    activeParams.clamped()
+                } else {
+                    AdaptiveEnhancementPolicy.selectParams(
+                        preset = preset,
+                        scene = scene,
+                        tier = deviceTier,
+                        qualityPreference = qualityPreference
+                    )
+                }
+                val result = withContext(Dispatchers.Default) {
+                    val res = processor.enhance(buffer, resolvedParams)
+                    res to BitmapImageBridge.toBitmap(res.image)
+                }
+                params = resolvedParams
+                metrics = result.first.metrics
+                sceneAnalysis = result.first.metrics.sceneAnalysis
+                enhancedBitmap = result.second
+            } catch (t: Throwable) {
+                val detail = t.localizedMessage ?: t.javaClass.simpleName
+                errorMessage = "${strings.labProcessErrorPrefix}: $detail"
+            } finally {
+                isProcessing = false
             }
-            val result = withContext(Dispatchers.Default) {
-                val res = processor.enhance(buffer, resolvedParams)
-                res to BitmapImageBridge.toBitmap(res.image)
-            }
-            params = resolvedParams
-            metrics = result.first.metrics
-            sceneAnalysis = result.first.metrics.sceneAnalysis
-            enhancedBitmap = result.second
-            isProcessing = false
         }
+    }
+
+    fun handleSelectedUri(uri: android.net.Uri?) {
+        if (uri == null) {
+            if (originalBitmap == null) {
+                errorMessage = strings.labNoImageSelected
+            }
+            return
+        }
+        scope.launch {
+            isLoadingUri = true
+            errorMessage = null
+            saveFeedback = null
+            try {
+                val loadedResult = withContext(Dispatchers.Default) {
+                    val bmpResult = BitmapImageBridge.loadScaledBitmapResult(
+                        context = context,
+                        uri = uri,
+                        maxDimensionPx = 960
+                    )
+                    bmpResult.mapCatching { bmp ->
+                        val buffer = BitmapImageBridge.toImageBuffer(bmp)
+                        val scene = sceneAnalyzer.analyze(buffer)
+                        Triple(bmp, buffer, scene)
+                    }
+                }
+                loadedResult.fold(
+                    onSuccess = { (bmp, buffer, scene) ->
+                        originalBitmap = bmp
+                        sourceBuffer = buffer
+                        sceneAnalysis = scene
+                        enhancedBitmap = bmp
+                        selectedPreset = EnhancementPreset.AUTO_ADAPTIVE
+                        splitFraction = 0.5f
+                        isLoadingUri = false
+                        runEnhancement(buffer, EnhancementPreset.AUTO_ADAPTIVE, params, scene)
+                    },
+                    onFailure = { err ->
+                        val detail = err.localizedMessage ?: err.javaClass.simpleName
+                        errorMessage = "${strings.labLoadErrorPrefix}: $detail"
+                    }
+                )
+            } catch (t: Throwable) {
+                val detail = t.localizedMessage ?: t.javaClass.simpleName
+                errorMessage = "${strings.labLoadErrorPrefix}: $detail"
+            } finally {
+                isLoadingUri = false
+            }
+        }
+    }
+
+    val filePickerFallback = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri ->
+        handleSelectedUri(uri)
     }
 
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
-        if (uri != null) {
-            scope.launch {
-                isProcessing = true
-                saveFeedback = null
-                val loaded = withContext(Dispatchers.Default) {
-                    val bmp = BitmapImageBridge.loadScaledBitmap(context, uri, maxDimensionPx = 1152)
-                        ?: return@withContext null
-                    val buffer = BitmapImageBridge.toImageBuffer(bmp)
-                    val scene = sceneAnalyzer.analyze(buffer)
-                    Triple(bmp, buffer, scene)
-                }
-                if (loaded != null) {
-                    val (bmp, buffer, scene) = loaded
-                    originalBitmap = bmp
-                    sourceBuffer = buffer
-                    sceneAnalysis = scene
-                    selectedPreset = EnhancementPreset.AUTO_ADAPTIVE
-                    splitFraction = 0.5f
-                    runEnhancement(buffer, EnhancementPreset.AUTO_ADAPTIVE, params, scene)
-                } else {
-                    isProcessing = false
-                }
+        handleSelectedUri(uri)
+    }
+
+    fun launchPhotoPicker() {
+        errorMessage = null
+        val launched = runCatching {
+            photoPicker.launch(
+                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+            )
+        }
+        if (launched.isFailure) {
+            runCatching { filePickerFallback.launch("image/*") }.onFailure { err ->
+                errorMessage = "${strings.labLoadErrorPrefix}: ${err.localizedMessage ?: err.javaClass.simpleName}"
             }
+        }
+    }
+
+    fun launchFilePicker() {
+        errorMessage = null
+        runCatching { filePickerFallback.launch("image/*") }.onFailure { err ->
+            errorMessage = "${strings.labLoadErrorPrefix}: ${err.localizedMessage ?: err.javaClass.simpleName}"
         }
     }
 
@@ -255,6 +317,26 @@ fun ImageLabScreen(
                     }
                 }
 
+                errorMessage?.let { msg ->
+                    item {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(16.dp),
+                            color = GlassPalette.AccentWarningSoft,
+                            border = BorderStroke(1.dp, Color(0xFFFCD9A8))
+                        ) {
+                            Text(
+                                text = msg,
+                                color = GlassPalette.AccentWarning,
+                                fontSize = 12.sp,
+                                lineHeight = 18.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
+                    }
+                }
+
                 if (originalBitmap == null) {
                     item {
                         LabGlassCard {
@@ -265,35 +347,59 @@ fun ImageLabScreen(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                Text(
-                                    text = strings.labEmptyTitle,
-                                    color = GlassPalette.TextPrimary,
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = strings.labEmptyDescription,
-                                    color = GlassPalette.TextSecondary,
-                                    fontSize = 13.sp,
-                                    lineHeight = 20.sp
-                                )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Button(
-                                    onClick = {
-                                        photoPicker.launch(
-                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                        )
-                                    },
-                                    shape = RoundedCornerShape(16.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = GlassPalette.AccentPrimary,
-                                        contentColor = Color.White
+                                if (isLoadingUri) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(34.dp),
+                                        color = GlassPalette.AccentPrimary,
+                                        trackColor = GlassPalette.AccentPrimarySoft,
+                                        strokeWidth = 3.dp
                                     )
-                                ) {
                                     Text(
-                                        text = strings.labPickPhoto,
-                                        fontWeight = FontWeight.SemiBold
+                                        text = strings.labLoadingImage,
+                                        color = GlassPalette.TextPrimary,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Medium
                                     )
+                                } else {
+                                    Text(
+                                        text = strings.labEmptyTitle,
+                                        color = GlassPalette.TextPrimary,
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = strings.labEmptyDescription,
+                                        color = GlassPalette.TextSecondary,
+                                        fontSize = 13.sp,
+                                        lineHeight = 20.sp
+                                    )
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Button(
+                                        onClick = { launchPhotoPicker() },
+                                        modifier = Modifier.fillMaxWidth(0.85f),
+                                        shape = RoundedCornerShape(16.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = GlassPalette.AccentPrimary,
+                                            contentColor = Color.White
+                                        )
+                                    ) {
+                                        Text(
+                                            text = strings.labPickPhoto,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = { launchFilePicker() },
+                                        modifier = Modifier.fillMaxWidth(0.85f),
+                                        shape = RoundedCornerShape(16.dp),
+                                        border = BorderStroke(1.dp, GlassPalette.GlassBorderStrong),
+                                        colors = ButtonDefaults.outlinedButtonColors(
+                                            containerColor = Color.White,
+                                            contentColor = GlassPalette.TextPrimary
+                                        )
+                                    ) {
+                                        Text(text = strings.labPickFromFiles)
+                                    }
                                 }
                             }
                         }
@@ -386,11 +492,7 @@ fun ImageLabScreen(
                                 }
 
                                 OutlinedButton(
-                                    onClick = {
-                                        photoPicker.launch(
-                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                        )
-                                    },
+                                    onClick = { launchPhotoPicker() },
                                     shape = RoundedCornerShape(16.dp),
                                     border = BorderStroke(1.dp, GlassPalette.GlassBorderStrong),
                                     colors = ButtonDefaults.outlinedButtonColors(

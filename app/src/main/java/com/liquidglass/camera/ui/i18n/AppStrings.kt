@@ -156,6 +156,11 @@ interface AppStrings {
     val labSavePhoto: String
     val labSavedSuccess: String
     val labSavedError: String
+    val labLoadingImage: String
+    val labPickFromFiles: String
+    val labNoImageSelected: String
+    val labLoadErrorPrefix: String
+    val labProcessErrorPrefix: String
     fun presetLabel(preset: EnhancementPreset): String
     fun sceneCategoryLabel(category: SceneCategory): String
 }
@@ -417,6 +422,11 @@ object ArabicFushaStrings : AppStrings {
     override val labSavePhoto = "حفظ الصورة المحسّنة"
     override val labSavedSuccess = "تم حفظ الصورة في المعرض (Pictures/LiquidGlassCamera) ✓"
     override val labSavedError = "تعذر حفظ الصورة، يرجى المحاولة مرة أخرى."
+    override val labLoadingImage = "جارٍ تحميل الصورة وتهيئتها للمعالجة..."
+    override val labPickFromFiles = "الاختيار من مدير الملفات"
+    override val labNoImageSelected = "لم يتم استلام أي صورة من المعرض، يمكنك المحاولة عبر مدير الملفات."
+    override val labLoadErrorPrefix = "تعذر تحميل الصورة"
+    override val labProcessErrorPrefix = "تعذر إتمام معالجة الصورة"
 
     override fun presetLabel(preset: EnhancementPreset): String = when (preset) {
         EnhancementPreset.AUTO_ADAPTIVE -> "تلقائي ذكي"
@@ -686,6 +696,11 @@ object EnglishStrings : AppStrings {
     override val labSavePhoto = "Save Enhanced Photo"
     override val labSavedSuccess = "Saved to Gallery (Pictures/LiquidGlassCamera) ✓"
     override val labSavedError = "Could not save the photo. Please try again."
+    override val labLoadingImage = "Loading and preparing photo..."
+    override val labPickFromFiles = "Choose from Files"
+    override val labNoImageSelected = "No photo was returned by the picker. You can try choosing from Files."
+    override val labLoadErrorPrefix = "Failed to load image"
+    override val labProcessErrorPrefix = "Image processing failed"
 
     override fun presetLabel(preset: EnhancementPreset): String = when (preset) {
         EnhancementPreset.AUTO_ADAPTIVE -> "Auto Smart"
