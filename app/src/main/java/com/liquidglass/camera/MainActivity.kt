@@ -9,6 +9,20 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -17,20 +31,39 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color as ComposeColor
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.liquidglass.camera.core.capability.DeviceCapabilityProfiler
 import com.liquidglass.camera.core.capability.DeviceCapabilityReport
+import com.liquidglass.camera.core.capability.DeviceTier
 import com.liquidglass.camera.core.policy.AdaptiveProcessingEngine
 import com.liquidglass.camera.core.policy.UserProcessingPreferences
 import com.liquidglass.camera.core.preferences.ProcessingPreferencesStore
 import com.liquidglass.camera.ui.CapabilityDashboardScreen
+import com.liquidglass.camera.ui.ImageLabScreen
 import com.liquidglass.camera.ui.ScanStepId
 import com.liquidglass.camera.ui.ScanStepState
 import com.liquidglass.camera.ui.i18n.AppLanguage
+import com.liquidglass.camera.ui.i18n.stringsFor
+import com.liquidglass.camera.ui.theme.GlassPalette
 import com.liquidglass.camera.ui.theme.LiquidGlassTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private enum class AppTab {
+    DEVICE_SCAN,
+    IMAGE_LAB
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -53,7 +86,9 @@ class MainActivity : ComponentActivity() {
                 val language by preferencesStore.languageFlow.collectAsState(
                     initial = AppLanguage.ARABIC
                 )
+                val strings = remember(language) { stringsFor(language) }
 
+                var activeTab by remember { mutableStateOf(AppTab.DEVICE_SCAN) }
                 var scanRunId by remember { mutableIntStateOf(0) }
                 var report by remember { mutableStateOf<DeviceCapabilityReport?>(null) }
                 var scanStates by remember {
@@ -105,39 +140,139 @@ class MainActivity : ComponentActivity() {
                     report?.let { engine.buildPlan(report = it, preferences = preferences) }
                 }
 
-                CapabilityDashboardScreen(
-                    language = language,
-                    onLanguageChange = { newLanguage ->
-                        scope.launch { preferencesStore.setLanguage(newLanguage) }
-                    },
-                    scanStates = scanStates,
-                    isScanComplete = isScanComplete,
-                    report = report,
-                    plan = plan,
-                    preferences = preferences,
-                    onCloudToggle = { enabled ->
-                        scope.launch { preferencesStore.setCloudProcessingEnabled(enabled) }
-                    },
-                    onWifiOnlyToggle = { wifiOnly ->
-                        scope.launch { preferencesStore.setWifiOnlyForCloud(wifiOnly) }
-                    },
-                    onQualityChange = { quality ->
-                        scope.launch { preferencesStore.setQualityPreference(quality) }
-                    },
-                    onRescan = {
-                        scanRunId += 1
-                    },
-                    onCopyReport = {
-                        val currentReport = report
-                        val currentPlan = plan
-                        if (currentReport != null && currentPlan != null) {
-                            val text = engine.formatShareableReport(currentReport, currentPlan, preferences)
-                            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            clipboard.setPrimaryClip(ClipData.newPlainText("Liquid Glass Report", text))
-                        }
+                Box(modifier = Modifier.fillMaxSize()) {
+                    when (activeTab) {
+                        AppTab.DEVICE_SCAN -> CapabilityDashboardScreen(
+                            language = language,
+                            onLanguageChange = { newLanguage ->
+                                scope.launch { preferencesStore.setLanguage(newLanguage) }
+                            },
+                            scanStates = scanStates,
+                            isScanComplete = isScanComplete,
+                            report = report,
+                            plan = plan,
+                            preferences = preferences,
+                            onCloudToggle = { enabled ->
+                                scope.launch { preferencesStore.setCloudProcessingEnabled(enabled) }
+                            },
+                            onWifiOnlyToggle = { wifiOnly ->
+                                scope.launch { preferencesStore.setWifiOnlyForCloud(wifiOnly) }
+                            },
+                            onQualityChange = { quality ->
+                                scope.launch { preferencesStore.setQualityPreference(quality) }
+                            },
+                            onRescan = {
+                                scanRunId += 1
+                            },
+                            onCopyReport = {
+                                val currentReport = report
+                                val currentPlan = plan
+                                if (currentReport != null && currentPlan != null) {
+                                    val text = engine.formatShareableReport(currentReport, currentPlan, preferences)
+                                    val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    clipboard.setPrimaryClip(ClipData.newPlainText("Liquid Glass Report", text))
+                                }
+                            }
+                        )
+
+                        AppTab.IMAGE_LAB -> ImageLabScreen(
+                            language = language,
+                            onLanguageChange = { newLanguage ->
+                                scope.launch { preferencesStore.setLanguage(newLanguage) }
+                            },
+                            deviceTier = plan?.tier ?: DeviceTier.MID_RANGE,
+                            qualityPreference = preferences.qualityPreference
+                        )
                     }
-                )
+
+                    // Floating white Liquid Glass bottom navigation pill
+                    CompositionLocalProvider(
+                        LocalLayoutDirection provides if (language.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
+                    ) {
+                        FloatingTabBar(
+                            activeTab = activeTab,
+                            scanLabel = strings.tabDeviceScan,
+                            labLabel = strings.tabImageLab,
+                            onSelect = { activeTab = it },
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .navigationBarsPadding()
+                                .padding(horizontal = 24.dp, vertical = 12.dp)
+                        )
+                    }
+                }
             }
+        }
+    }
+}
+
+@Composable
+private fun FloatingTabBar(
+    activeTab: AppTab,
+    scanLabel: String,
+    labLabel: String,
+    onSelect: (AppTab) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .shadow(
+                elevation = 8.dp,
+                shape = RoundedCornerShape(50),
+                ambientColor = ComposeColor(0x1E0F172A),
+                spotColor = ComposeColor(0x1E0F172A)
+            ),
+        shape = RoundedCornerShape(50),
+        color = ComposeColor(0xF0FFFFFF),
+        border = BorderStroke(1.dp, GlassPalette.GlassBorderStrong)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(5.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            TabPillButton(
+                label = scanLabel,
+                selected = activeTab == AppTab.DEVICE_SCAN,
+                onClick = { onSelect(AppTab.DEVICE_SCAN) },
+                modifier = Modifier.weight(1f)
+            )
+            TabPillButton(
+                label = labLabel,
+                selected = activeTab == AppTab.IMAGE_LAB,
+                onClick = { onSelect(AppTab.IMAGE_LAB) },
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun TabPillButton(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier
+            .clip(RoundedCornerShape(50))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(50),
+        color = if (selected) GlassPalette.AccentPrimary else ComposeColor.Transparent
+    ) {
+        Box(
+            modifier = Modifier.padding(vertical = 10.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = label,
+                color = if (selected) ComposeColor.White else GlassPalette.TextSecondary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold
+            )
         }
     }
 }
