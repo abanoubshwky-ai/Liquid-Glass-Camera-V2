@@ -12,8 +12,10 @@ android {
         applicationId = "com.liquidglass.camera"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0-alpha"
+       val ciVersionCode = (project.findProperty("appVersionCode") as? String)?.toIntOrNull() ?: 1
+        val ciVersionName = (project.findProperty("appVersionName") as? String) ?: "0.3.0-beta"
+        versionCode = ciVersionCode
+        versionName = ciVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
