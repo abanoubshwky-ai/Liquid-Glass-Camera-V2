@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [ main ]
 
+permissions:
+  contents: write
+
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
@@ -28,7 +31,21 @@ jobs:
         run: gradle testDebugUnitTest --stacktrace
 
       - name: Build Debug APK
-        run: gradle assembleDebug --stacktrace
+        run: gradle assembleDebug -PappVersionCode=${{ github.run_number }} -PappVersionName=0.3.${{ github.run_number }}-beta --stacktrace
+
+      - name: Prepare named APK
+        if: github.event_name == 'push'
+        run: cp app/build/outputs/apk/debug/app-debug.apk "Liquid-Glass-Camera-v0.3.${{ github.run_number }}-beta.apk"
+
+      - name: Publish direct APK release
+        if: github.event_name == 'push'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v0.3.${{ github.run_number }}-beta
+          name: "Liquid Glass Camera v0.3.${{ github.run_number }}-beta"
+          prerelease: true
+          make_latest: "true"
+          files: "Liquid-Glass-Camera-v0.3.${{ github.run_number }}-beta.apk"
 
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
