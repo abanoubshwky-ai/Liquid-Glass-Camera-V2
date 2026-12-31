@@ -37,6 +37,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -126,6 +128,34 @@ fun SmartPhotoLabScreen(
     var isSaving by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var showOriginal by remember { mutableStateOf(false) }
+    var showLabMode by remember { mutableStateOf(false) }
+    var galleryUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    LaunchedEffect(initialPhotoUri) {
+        val found = withContext(Dispatchers.IO) {
+            val list = mutableListOf<Uri>()
+            if (initialPhotoUri != null) list.add(initialPhotoUri)
+            runCatching {
+                val proj = arrayOf(MediaStore.Images.Media._ID)
+                val sort = "${MediaStore.Images.Media.DATE_ADDED} DESC"
+                context.contentResolver.query(
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                    proj, null, null, sort
+                )?.use { cursor ->
+                    val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
+                    while (cursor.moveToNext() && list.size < 25) {
+                        val id = cursor.getLong(idCol)
+                        val uri = Uri.withAppendedPath(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id.toString())
+                        if (!list.contains(uri)) list.add(uri)
+                    }
+                }
+            }
+            list
+        }
+        galleryUris = found
+        if (selectedUri == null && found.isNotEmpty()) {
+            selectedUri = found.first()
+        }
+    }
 
     var exposure by remember { mutableFloatStateOf(0f) }
     var contrast by remember { mutableFloatStateOf(0f) }
@@ -205,15 +235,23 @@ fun SmartPhotoLabScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (isArabic) "المختبر الذكي" else "Smart Photo Lab",
+                            text = if (showLabMode) {
+                                if (isArabic) "المختبر الذكي" else "Smart Photo Lab"
+                            } else {
+                                if (isArabic) "معرض الصور" else "Photo Gallery"
+                            },
                             color = Color.White,
                             fontSize = 21.sp,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = if (isArabic) "يفحص جودة الصورة ويقترح التعديلات المناسبة" else "Analyzes photo quality & offers full manual control",
+                            text = if (showLabMode) {
+                                if (isArabic) "يفحص جودة الصورة ويتيح التعديل اليدوي" else "Analyze & adjust photo quality"
+                            } else {
+                                if (isArabic) "تصفح الصور بسلاسة دون أدوات تعديل" else "Clean photo view with smooth swiping"
+                            },
                             color = Color.White.copy(alpha = 0.68f),
                             fontSize = 12.sp
                         )
@@ -230,6 +268,91 @@ fun SmartPhotoLabScreen(
                     )
                 }
 
+                // Switcher pills: clean Gallery vs Smart Lab
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    GlassPillButton(
+                        label = if (isArabic) "المعرض" else "Gallery",
+                        accent = if (!showLabMode) Color(0xFF38BDF8) else Color.White.copy(alpha = 0.35f),
+                        modifier = Modifier.weight(1f),
+                        onClick = { showLabMode = false }
+                    )
+                    GlassPillButton(
+                        label = if (isArabic) "المختبر والتعديل" else "Lab & Edit",
+                        accent = if (showLabMode) Color(0xFF34D399) else Color.White.copy(alpha = 0.35f),
+                        modifier = Modifier.weight(1f),
+                        onClick = { showLabMode = true }
+                    )
+                }
+
+                if (!showLabMode) {
+                    if (galleryUris.isEmpty()) {
+                        GlassLabCard(modifier = Modifier.fillMaxWidth()) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = if (isArabic) "لا توجد صور للعرض حاليًا" else "No photos to display yet",
+                                    color = Color.White,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = if (isArabic) {
+                                        "التقط صورة بالكاميرا أو اختر صورة من الجهاز لعرضها هنا."
+                                    } else {
+                                        "Capture a photo or pick one to browse smoothly here."
+                                    },
+                                    color = Color.White.copy(alpha = 0.65f),
+                                    fontSize = 12.sp,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
+                    } else {
+                        val pagerState = rememberPagerState(pageCount = { galleryUris.size })
+                        LaunchedEffect(pagerState.currentPage, galleryUris) {
+                            galleryUris.getOrNull(pagerState.currentPage)?.let { current ->
+                                if (current != selectedUri) selectedUri = current
+                            }
+                        }
+                        HorizontalPager(
+                            state = pagerState,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(3f / 4f)
+                                .clip(RoundedCornerShape(24.dp))
+                        ) { page ->
+                            val pageUri = galleryUris[page]
+                            var pageBmp by remember(pageUri) { mutableStateOf<Bitmap?>(null) }
+                            LaunchedEffect(pageUri) {
+                                pageBmp = withContext(Dispatchers.IO) { loadOrientedBitmap(context, pageUri, 1280) }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(Color.White.copy(alpha = 0.04f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                val bmp = pageBmp
+                                if (bmp != null) {
+                                    Image(
+                                        bitmap = bmp.asImageBitmap(),
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    CircularProgressIndicator(color = Color.White.copy(alpha = 0.7f))
+                                }
+                            }
+                        }
+                    }
+                } else {
                 GlassLabCard(modifier = Modifier.fillMaxWidth()) {
                     Box(
                         modifier = Modifier
@@ -493,6 +616,7 @@ fun SmartPhotoLabScreen(
                             }
                         }
                     }
+                }
                 }
             }
         }
