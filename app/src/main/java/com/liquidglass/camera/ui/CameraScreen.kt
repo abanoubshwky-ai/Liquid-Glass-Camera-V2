@@ -12,6 +12,10 @@ import android.provider.MediaStore
 import android.view.ViewGroup
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import androidx.camera.camera2.interop.Camera2CameraInfo
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
@@ -135,6 +139,7 @@ private enum class FlashState {
     ON
 }
 
+@OptIn(ExperimentalCamera2Interop::class)
 @SuppressLint("MissingPermission")
 @Composable
 fun CameraScreen(
@@ -186,6 +191,26 @@ fun CameraScreen(
     var showGrid by remember { mutableStateOf(true) }
     var flashState by remember { mutableStateOf(FlashState.OFF) }
     var macroEnabled by remember { mutableStateOf(false) }
+    var selectedBackCameraId by remember { mutableStateOf<String?>(null) }
+    val physicalBackLenses = remember(context) {
+        runCatching {
+            val mgr = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+            mgr.cameraIdList.mapNotNull { id ->
+                val c = mgr.getCameraCharacteristics(id)
+                val facing = c.get(CameraCharacteristics.LENS_FACING)
+                if (facing != CameraCharacteristics.LENS_FACING_BACK) return@mapNotNull null
+                val fl = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull() ?: 99f
+                val minFocus = c.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
+                Triple(id, fl, minFocus)
+            }.sortedBy { it.second }
+        }.getOrDefault(emptyList())
+    }
+    val ultraWideBackId = remember(physicalBackLenses) {
+        if (physicalBackLenses.size >= 2) physicalBackLenses.first().first else null
+    }
+    val macroBackId = remember(physicalBackLenses) {
+        physicalBackLenses.maxByOrNull { it.third }?.takeIf { physicalBackLenses.size >= 2 && it.third > 8f }?.first
+    }
 
     // Pro mode real adjustments
     var proExposure by remember { mutableFloatStateOf(0f) }
@@ -303,7 +328,7 @@ fun CameraScreen(
         if (!expState.isExposureCompensationSupported) return@LaunchedEffect
         val range = expState.exposureCompensationRange
         val targetIndex = when (selectedMode) {
-            ShootingMode.NIGHT -> (range.upper / 2).coerceIn(range.lower, range.upper)
+            ShootingMode.NIGHT -> ((range.upper * 2) / 3).coerceIn(range.lower, range.upper)
             ShootingMode.PRO -> (proExposure * (range.upper / 2f)).roundToInt().coerceIn(range.lower, range.upper)
             else -> 0
         }
@@ -329,7 +354,7 @@ fun CameraScreen(
     }
 
     // Bind CameraX whenever permission, facing, or Video vs Photo mode changes
-    LaunchedEffect(hasCameraPermission, activeFacing, selectedMode == ShootingMode.VIDEO) {
+    LaunchedEffect(hasCameraPermission, activeFacing, selectedMode == ShootingMode.VIDEO, selectedBackCameraId) {
         if (!hasCameraPermission) return@LaunchedEffect
         val providerFuture = ProcessCameraProvider.getInstance(context)
         providerFuture.addListener({
@@ -353,6 +378,16 @@ fun CameraScreen(
 
                 val selector = if (activeFacing == CameraFacing.FRONT) {
                     CameraSelector.DEFAULT_FRONT_CAMERA
+                } else if (selectedBackCameraId != null) {
+                    CameraSelector.Builder()
+                        .requireLensFacing(CameraSelector.LENS_FACING_BACK)
+                        .addCameraFilter { infos ->
+                            val matched = infos.filter {
+                                runCatching { Camera2CameraInfo.from(it).cameraId == selectedBackCameraId }.getOrDefault(false)
+                            }
+                            matched.ifEmpty { infos }
+                        }
+                        .build()
                 } else {
                     CameraSelector.DEFAULT_BACK_CAMERA
                 }
@@ -588,6 +623,15 @@ fun CameraScreen(
                             selectedZoom = selectedZoom,
                             onSelect = { zoom ->
                                 macroEnabled = false
+                                if (activeFacing == CameraFacing.BACK) {
+                                    val targetId = if (zoom <= 0.7f && ultraWideBackId != null) ultraWideBackId else null
+                                    if (targetId != selectedBackCameraId) {
+                                        selectedBackCameraId = targetId
+                                        selectedZoom = zoom
+                                        lensBlurToken += 1
+                                        return@LensGlassZoomPill
+                                    }
+                                }
                                 applyZoomSelection(zoom, triggerBlur = true)
                             }
                         )
@@ -598,8 +642,14 @@ fun CameraScreen(
                                 active = macroEnabled,
                                 onClick = {
                                     macroEnabled = !macroEnabled
-                                    val target = if (macroEnabled) minZoom.coerceAtLeast(0.6f) else 1f
-                                    applyZoomSelection(target, triggerBlur = true)
+                                    if (macroEnabled && macroBackId != null) {
+                                        selectedBackCameraId = macroBackId
+                                        lensBlurToken += 1
+                                    } else {
+                                        selectedBackCameraId = null
+                                        val target = if (macroEnabled) minZoom.coerceAtLeast(0.6f) else 1f
+                                        applyZoomSelection(target, triggerBlur = true)
+                                    }
                                 }
                             )
                         }
@@ -634,6 +684,7 @@ fun CameraScreen(
                             CameraFacing.BACK
                         }
                         macroEnabled = false
+                        selectedBackCameraId = null
                         lensBlurToken += 1
                     },
                     onCapture = {
@@ -718,11 +769,11 @@ fun CameraScreen(
                                             withContext(Dispatchers.IO) {
                                                 val modeAdj = when (selectedMode) {
                                                     ShootingMode.NIGHT -> PhotoAdjustments(
-                                                        exposure = 0.34f,
-                                                        contrast = 0.14f,
-                                                        saturation = 0.12f,
-                                                        sharpness = 0.22f,
-                                                        noiseReduction = 0.45f
+                                                        exposure = 0.46f,
+                                                        contrast = 0.18f,
+                                                        saturation = 0.16f,
+                                                        sharpness = 0.28f,
+                                                        noiseReduction = 0.62f
                                                     )
                                                     ShootingMode.PORTRAIT -> PhotoAdjustments(
                                                         exposure = 0.06f,
@@ -1019,13 +1070,6 @@ private fun ShootingModesGlassBar(
 ) {
     val modes = ShootingMode.entries
     val selectedIndex = modes.indexOf(selectedMode).coerceAtLeast(0)
-    var bubbleVisible by remember { mutableStateOf(false) }
-
-    LaunchedEffect(selectedMode) {
-        bubbleVisible = true
-        delay(650)
-        bubbleVisible = false
-    }
 
     BoxWithConstraints(
         modifier = Modifier
@@ -1053,42 +1097,29 @@ private fun ShootingModesGlassBar(
         val itemWidth = maxWidth / modes.size
         val indicatorOffset by animateDpAsState(
             targetValue = itemWidth * selectedIndex,
-            animationSpec = spring(dampingRatio = 0.56f, stiffness = 320f),
+            animationSpec = spring(dampingRatio = 0.74f, stiffness = 175f),
             label = "modeDropletOffset"
         )
-        val bubbleScale by animateFloatAsState(
-            targetValue = if (bubbleVisible) 1.06f else 0.72f,
-            animationSpec = spring(dampingRatio = 0.48f, stiffness = 340f),
-            label = "modeDropletScale"
-        )
-        val bubbleAlpha by animateFloatAsState(
-            targetValue = if (bubbleVisible) 1f else 0f,
-            animationSpec = tween(durationMillis = if (bubbleVisible) 180 else 420, easing = FastOutSlowInEasing),
-            label = "modeDropletAlpha"
-        )
 
-        if (bubbleAlpha > 0.01f) {
-            Box(
-                modifier = Modifier
-                    .offset(x = indicatorOffset)
-                    .width(itemWidth)
-                    .height(36.dp)
-                    .scale(bubbleScale)
-                    .clip(RoundedCornerShape(50))
-                    .background(Color.White.copy(alpha = 0.24f * bubbleAlpha))
-                    .border(
-                        width = 1.4.dp,
-                        brush = Brush.linearGradient(
-                            listOf(
-                                Color.White.copy(alpha = 0.92f * bubbleAlpha),
-                                Color(0xFF7DD3FC).copy(alpha = 0.65f * bubbleAlpha),
-                                Color.White.copy(alpha = 0.28f * bubbleAlpha)
-                            )
-                        ),
-                        shape = RoundedCornerShape(50)
-                    )
-            )
-        }
+        Box(
+            modifier = Modifier
+                .offset(x = indicatorOffset)
+                .width(itemWidth)
+                .height(36.dp)
+                .clip(RoundedCornerShape(50))
+                .background(Color.White.copy(alpha = 0.24f))
+                .border(
+                    width = 1.3.dp,
+                    brush = Brush.linearGradient(
+                        listOf(
+                            Color.White.copy(alpha = 0.88f),
+                            Color(0xFF7DD3FC).copy(alpha = 0.55f),
+                            Color.White.copy(alpha = 0.26f)
+                        )
+                    ),
+                    shape = RoundedCornerShape(50)
+                )
+        )
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1117,7 +1148,6 @@ private fun ShootingModesGlassBar(
                             interactionSource = interaction,
                             indication = null
                         ) {
-                            bubbleVisible = true
                             onSelectMode(mode)
                         },
                     contentAlignment = Alignment.Center
