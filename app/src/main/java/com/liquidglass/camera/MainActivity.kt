@@ -48,6 +48,7 @@ import com.liquidglass.camera.core.capability.DeviceTier
 import com.liquidglass.camera.core.policy.AdaptiveProcessingEngine
 import com.liquidglass.camera.core.policy.UserProcessingPreferences
 import com.liquidglass.camera.core.preferences.ProcessingPreferencesStore
+import com.liquidglass.camera.ui.CameraScreen
 import com.liquidglass.camera.ui.CapabilityDashboardScreen
 import com.liquidglass.camera.ui.ImageLabScreen
 import com.liquidglass.camera.ui.ScanStepId
@@ -63,6 +64,7 @@ import kotlinx.coroutines.withContext
 
 private enum class AppTab {
     DEVICE_SCAN,
+    CAMERA,
     IMAGE_LAB
 }
 
@@ -176,6 +178,13 @@ class MainActivity : ComponentActivity() {
                             }
                         )
 
+                        AppTab.CAMERA -> CameraScreen(
+                            language = language,
+                            report = report,
+                            deviceTier = plan?.tier ?: DeviceTier.MID_RANGE,
+                            onOpenImageLab = { activeTab = AppTab.IMAGE_LAB }
+                        )
+
                         AppTab.IMAGE_LAB -> ImageLabScreen(
                             language = language,
                             onLanguageChange = { newLanguage ->
@@ -186,19 +195,23 @@ class MainActivity : ComponentActivity() {
                         )
                     }
 
-                    // Floating white Liquid Glass bottom navigation pill
+                    // Floating Liquid Glass bottom navigation pill
+                    val isCameraTab = activeTab == AppTab.CAMERA
+                    val cameraLabel = if (language == AppLanguage.ARABIC) "الكاميرا" else "Camera"
                     CompositionLocalProvider(
                         LocalLayoutDirection provides if (language.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
                     ) {
                         FloatingTabBar(
                             activeTab = activeTab,
                             scanLabel = strings.tabDeviceScan,
+                            cameraLabel = cameraLabel,
                             labLabel = strings.tabImageLab,
+                            darkSurface = isCameraTab,
                             onSelect = { activeTab = it },
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
                                 .navigationBarsPadding()
-                                .padding(horizontal = 24.dp, vertical = 12.dp)
+                                .padding(horizontal = 20.dp, vertical = 12.dp)
                         )
                     }
                 }
@@ -211,7 +224,9 @@ class MainActivity : ComponentActivity() {
 private fun FloatingTabBar(
     activeTab: AppTab,
     scanLabel: String,
+    cameraLabel: String,
     labLabel: String,
+    darkSurface: Boolean,
     onSelect: (AppTab) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -225,8 +240,11 @@ private fun FloatingTabBar(
                 spotColor = ComposeColor(0x1E0F172A)
             ),
         shape = RoundedCornerShape(50),
-        color = ComposeColor(0xF0FFFFFF),
-        border = BorderStroke(1.dp, GlassPalette.GlassBorderStrong)
+        color = if (darkSurface) ComposeColor(0xD9121822) else ComposeColor(0xF0FFFFFF),
+        border = BorderStroke(
+            1.dp,
+            if (darkSurface) ComposeColor.White.copy(alpha = 0.16f) else GlassPalette.GlassBorderStrong
+        )
     ) {
         Row(
             modifier = Modifier
@@ -237,12 +255,21 @@ private fun FloatingTabBar(
             TabPillButton(
                 label = scanLabel,
                 selected = activeTab == AppTab.DEVICE_SCAN,
+                darkSurface = darkSurface,
                 onClick = { onSelect(AppTab.DEVICE_SCAN) },
+                modifier = Modifier.weight(1f)
+            )
+            TabPillButton(
+                label = cameraLabel,
+                selected = activeTab == AppTab.CAMERA,
+                darkSurface = darkSurface,
+                onClick = { onSelect(AppTab.CAMERA) },
                 modifier = Modifier.weight(1f)
             )
             TabPillButton(
                 label = labLabel,
                 selected = activeTab == AppTab.IMAGE_LAB,
+                darkSurface = darkSurface,
                 onClick = { onSelect(AppTab.IMAGE_LAB) },
                 modifier = Modifier.weight(1f)
             )
@@ -254,6 +281,7 @@ private fun FloatingTabBar(
 private fun TabPillButton(
     label: String,
     selected: Boolean,
+    darkSurface: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -270,7 +298,11 @@ private fun TabPillButton(
         ) {
             Text(
                 text = label,
-                color = if (selected) ComposeColor.White else GlassPalette.TextSecondary,
+                color = when {
+                    selected -> ComposeColor.White
+                    darkSurface -> ComposeColor.White.copy(alpha = 0.72f)
+                    else -> GlassPalette.TextSecondary
+                },
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold
             )
