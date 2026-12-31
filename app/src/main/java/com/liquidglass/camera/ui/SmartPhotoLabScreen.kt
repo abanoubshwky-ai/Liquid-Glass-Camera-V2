@@ -278,14 +278,14 @@ fun SmartPhotoLabScreen(
                                 modifier = Modifier.padding(24.dp)
                             ) {
                                 Text(
-                                    text = if (isArabic) "لسه مفيش صورة مفتوحة" else "No photo selected yet",
+                                    text = if (isArabic) "لا توجد صورة مفتوحة بعد" else "No photo selected yet",
                                     color = Color.White,
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 Text(
                                     text = if (isArabic) {
-                                        "التقط صورة من الكاميرا أو اختار أي صورة من المعرض عشان المختبر يفحصها."
+                                        "التقط صورة بالكاميرا أو اختر صورة من المعرض ليتم فحصها."
                                     } else {
                                         "Capture a shot in Camera or pick one from your gallery to analyze it."
                                     },
@@ -474,9 +474,9 @@ fun SmartPhotoLabScreen(
                                         }
                                         isSaving = false
                                         statusMessage = if (ok) {
-                                            if (isArabic) "اتحفظت النسخة المعدّلة في المعرض بنجاح." else "Edited photo saved to gallery."
+                                            if (isArabic) "تم حفظ النسخة المعدّلة في المعرض بنجاح." else "Edited photo saved to gallery."
                                         } else {
-                                            if (isArabic) "حصل خطأ أثناء الحفظ." else "Could not save photo."
+                                            if (isArabic) "حدث خطأ أثناء الحفظ." else "Could not save photo."
                                         }
                                     }
                                 }
@@ -732,44 +732,44 @@ private fun analyzePhotoQuality(bitmap: Bitmap): PhotoQualityReport {
     var recDenoise = 0f
 
     if (meanLuma < 0.34f) {
-        issuesAr.add("الإضاءة خافتة شوية وتحتاج تفتيح خفيف.")
+        issuesAr.add("الإضاءة منخفضة قليلًا وتحتاج إلى تفتيح خفيف.")
         issuesEn.add("Lighting is a bit dim and could use a gentle boost.")
         recExp = ((0.46f - meanLuma) * 1.4f).coerceIn(0.12f, 0.45f)
     } else if (meanLuma > 0.78f) {
-        issuesAr.add("الإضاءة عالية زيادة وممكن نخففها شوية.")
+        issuesAr.add("الإضاءة مرتفعة قليلًا ويُفضّل خفضها بدرجة بسيطة.")
         issuesEn.add("Highlights look slightly overexposed.")
         recExp = -((meanLuma - 0.65f) * 1.2f).coerceIn(0.10f, 0.35f)
     }
 
     if (noiseScore > 0.48f) {
-        issuesAr.add("في تشويش واضح نسبيًا، يُفضّل تفعيل تقليل التشويش.")
+        issuesAr.add("يوجد تشويش ملحوظ نسبيًا؛ يُنصح بتفعيل تقليل التشويش.")
         issuesEn.add("Noticeable grain detected; light noise reduction recommended.")
         recDenoise = ((noiseScore - 0.25f) * 0.8f).coerceIn(0.2f, 0.7f)
     }
 
     if (sharpnessScore < 0.32f) {
-        issuesAr.add("الوضوح والحدة محتاجين زيادة بسيطة.")
+        issuesAr.add("الوضوح والحدة يحتاجان إلى زيادة طفيفة.")
         issuesEn.add("Detail clarity looks slightly soft.")
         recSharp = 0.35f
     }
 
     if (meanSat < 0.20f) {
-        issuesAr.add("الألوان باهتة شوية وممكن تبقى أحيى.")
+        issuesAr.add("الألوان باهتة قليلًا ويمكن تعزيز تشبّعها.")
         issuesEn.add("Colors look a little muted.")
         recSat = 0.22f
     }
 
     if (contrastNorm < 0.45f) {
-        issuesAr.add("التباين قليل نسبيًا بين الفاتح والغامق.")
+        issuesAr.add("التباين منخفض نسبيًا بين المناطق الفاتحة والداكنة.")
         issuesEn.add("Contrast is a bit flat.")
         recCon = 0.20f
     }
 
     val isGreat = issuesAr.isEmpty()
     val summaryAr = if (isGreat) {
-        "الصورة كويسة جدًا ونقية بإضاءة متوازنة وألوان طبيعية، ومش محتاجة تعديلات كبيرة. تقدر برضه تعدّل فيها براحتك لو حابب."
+        "الصورة ممتازة ونقية بإضاءة متوازنة وألوان طبيعية، ولا تحتاج إلى تعديلات كبيرة. ويمكنك استخدام أدوات التعديل اليدوي متى شئت."
     } else {
-        "فحصنا الصورة ولقينا شوية نقاط ممكن تحسّن شكلها أكتر:"
+        "أظهر الفحص بعض الجوانب التي يمكن تحسينها:"
     }
     val summaryEn = if (isGreat) {
         "This photo is clean, well-balanced, and has good colors—no heavy processing needed. Manual tools remain available anytime."
