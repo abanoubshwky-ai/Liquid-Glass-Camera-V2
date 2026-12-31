@@ -1,9 +1,11 @@
 package com.liquidglass.camera.ui
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.ContentValues
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
@@ -16,34 +18,49 @@ import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.video.MediaStoreOutputOptions
+import androidx.camera.video.Quality
+import androidx.camera.video.QualitySelector
+import androidx.camera.video.Recorder
+import androidx.camera.video.Recording
+import androidx.camera.video.VideoCapture
+import androidx.camera.video.VideoRecordEvent
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -52,15 +69,26 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
@@ -76,8 +104,15 @@ import com.liquidglass.camera.core.capability.DeviceCapabilityReport
 import com.liquidglass.camera.core.capability.DeviceTier
 import com.liquidglass.camera.ui.i18n.AppLanguage
 import com.liquidglass.camera.ui.theme.GlassPalette
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 enum class ShootingMode(val labelAr: String, val labelEn: String) {
     PHOTO("صورة", "Photo"),
@@ -87,31 +122,25 @@ enum class ShootingMode(val labelAr: String, val labelEn: String) {
     VIDEO("فيديو", "Video")
 }
 
-private data class CapturedShotResult(
-    val uri: Uri?,
-    val mode: ShootingMode,
-    val zoomLabel: String,
-    val facing: CameraFacing,
-    val savedMessage: String
-)
+private enum class FlashState {
+    OFF,
+    AUTO,
+    ON
+}
 
-/**
- * Liquid Glass CameraX live preview & capture screen:
- * - Runtime CAMERA permission handling
- * - Live CameraX PreviewView + ImageCapture wired to MediaStore
- * - Real lens facing switch (Front/Rear) and zoom ratio selector clamped to device hardware
- * - Shooting mode selector, flash/grid toggles, liquid-glass/silver/red shutter button
- * - Post-capture preview overlay with Retake and Open in Photo Lab actions
- */
+@SuppressLint("MissingPermission")
 @Composable
 fun CameraScreen(
     language: AppLanguage,
     report: DeviceCapabilityReport?,
     deviceTier: DeviceTier,
-    onOpenImageLab: () -> Unit
+    lastCapturedUri: Uri?,
+    onPhotoCaptured: (Uri) -> Unit,
+    onOpenImageLab: (Uri?) -> Unit
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
     val isArabic = language == AppLanguage.ARABIC
     val layoutDirection = if (language.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
 
@@ -121,31 +150,54 @@ fun CameraScreen(
                 PackageManager.PERMISSION_GRANTED
         )
     }
+    var hasAudioPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+        )
+    }
     val permissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        hasCameraPermission = granted
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { result ->
+        hasCameraPermission = result[Manifest.permission.CAMERA] == true || hasCameraPermission
+        hasAudioPermission = result[Manifest.permission.RECORD_AUDIO] == true || hasAudioPermission
     }
 
     LaunchedEffect(Unit) {
-        if (!hasCameraPermission) {
-            permissionLauncher.launch(Manifest.permission.CAMERA)
+        val needed = mutableListOf<String>()
+        if (!hasCameraPermission) needed.add(Manifest.permission.CAMERA)
+        if (!hasAudioPermission) needed.add(Manifest.permission.RECORD_AUDIO)
+        if (needed.isNotEmpty()) {
+            permissionLauncher.launch(needed.toTypedArray())
         }
     }
 
     var selectedMode by remember { mutableStateOf(ShootingMode.PHOTO) }
     var activeFacing by remember { mutableStateOf(CameraFacing.BACK) }
     var showGrid by remember { mutableStateOf(true) }
-    var flashEnabled by remember { mutableStateOf(false) }
-    var isCapturing by remember { mutableStateOf(false) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
-    var capturedShot by remember { mutableStateOf<CapturedShotResult?>(null) }
+    var flashState by remember { mutableStateOf(FlashState.OFF) }
+    var macroEnabled by remember { mutableStateOf(false) }
 
-    var minZoom by remember { mutableFloatStateOf(1f) }
+    var proExposure by remember { mutableFloatStateOf(0f) }
+    var proContrast by remember { mutableFloatStateOf(0f) }
+    var proSaturation by remember { mutableFloatStateOf(0f) }
+    var proSharpness by remember { mutableFloatStateOf(0f) }
+    var proNoiseReduction by remember { mutableFloatStateOf(0f) }
+
+    var isCapturing by remember { mutableStateOf(false) }
+    var activeRecording by remember { mutableStateOf<Recording?>(null) }
+    var recordingSeconds by remember { mutableIntStateOf(0) }
+    var screenFlashActive by remember { mutableStateOf(false) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var thumbBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var thumbPulse by remember { mutableStateOf(false) }
+
+    var minZoom by remember { mutableFloatStateOf(0.6f) }
     var maxZoom by remember { mutableFloatStateOf(4f) }
     var selectedZoom by remember { mutableFloatStateOf(1f) }
     var boundCamera by remember { mutableStateOf<Camera?>(null) }
     var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
+    var videoCapture by remember { mutableStateOf<VideoCapture<Recorder>?>(null) }
 
     val previewView = remember {
         PreviewView(context).apply {
@@ -158,12 +210,63 @@ fun CameraScreen(
         }
     }
 
-    val zoomPresets = remember(minZoom, maxZoom, activeFacing) {
-        buildZoomPresets(minZoom, maxZoom, activeFacing)
+    LaunchedEffect(lastCapturedUri) {
+        val uri = lastCapturedUri ?: return@LaunchedEffect
+        thumbBitmap = withContext(Dispatchers.IO) { loadOrientedBitmap(context, uri, 200) }
+        thumbPulse = true
+        delay(260)
+        thumbPulse = false
     }
 
-    // Bind / rebind CameraX when permission, facing, or flash changes
-    LaunchedEffect(hasCameraPermission, activeFacing, flashEnabled) {
+    LaunchedEffect(activeRecording != null) {
+        if (activeRecording == null) {
+            recordingSeconds = 0
+            return@LaunchedEffect
+        }
+        while (activeRecording != null) {
+            delay(1000)
+            recordingSeconds += 1
+        }
+    }
+
+    LaunchedEffect(flashState, activeFacing) {
+        val cap = imageCapture ?: return@LaunchedEffect
+        if (activeFacing == CameraFacing.BACK) {
+            cap.flashMode = when (flashState) {
+                FlashState.ON -> ImageCapture.FLASH_MODE_ON
+                FlashState.AUTO -> ImageCapture.FLASH_MODE_AUTO
+                FlashState.OFF -> ImageCapture.FLASH_MODE_OFF
+            }
+        } else {
+            cap.flashMode = ImageCapture.FLASH_MODE_OFF
+        }
+    }
+
+    LaunchedEffect(boundCamera, selectedMode, proExposure) {
+        val camera = boundCamera ?: return@LaunchedEffect
+        val expState = camera.cameraInfo.exposureState
+        if (!expState.isExposureCompensationSupported) return@LaunchedEffect
+        val range = expState.exposureCompensationRange
+        val targetIndex = when (selectedMode) {
+            ShootingMode.NIGHT -> (range.upper / 2).coerceIn(range.lower, range.upper)
+            ShootingMode.PRO -> (proExposure * (range.upper / 2f)).roundToInt().coerceIn(range.lower, range.upper)
+            else -> 0
+        }
+        camera.cameraControl.setExposureCompensationIndex(targetIndex)
+    }
+
+    val showFrontOvalScreenFlash =
+        activeFacing == CameraFacing.FRONT && (flashState == FlashState.ON || screenFlashActive)
+
+    val zoomPresets = remember(activeFacing, minZoom, maxZoom) {
+        if (activeFacing == CameraFacing.FRONT) {
+            listOf(0.8f, 1f)
+        } else {
+            listOf(0.6f, 1f, 2f, 3f, 4f)
+        }
+    }
+
+    LaunchedEffect(hasCameraPermission, activeFacing, selectedMode == ShootingMode.VIDEO) {
         if (!hasCameraPermission) return@LaunchedEffect
         val providerFuture = ProcessCameraProvider.getInstance(context)
         providerFuture.addListener({
@@ -175,7 +278,13 @@ fun CameraScreen(
                 val capture = ImageCapture.Builder()
                     .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
                     .setFlashMode(
-                        if (flashEnabled) ImageCapture.FLASH_MODE_ON else ImageCapture.FLASH_MODE_OFF
+                        if (activeFacing == CameraFacing.BACK) {
+                            when (flashState) {
+                                FlashState.ON -> ImageCapture.FLASH_MODE_ON
+                                FlashState.AUTO -> ImageCapture.FLASH_MODE_AUTO
+                                FlashState.OFF -> ImageCapture.FLASH_MODE_OFF
+                            }
+                        } else ImageCapture.FLASH_MODE_OFF
                     )
                     .build()
 
@@ -186,18 +295,27 @@ fun CameraScreen(
                 }
 
                 cameraProvider.unbindAll()
-                val camera = cameraProvider.bindToLifecycle(
-                    lifecycleOwner,
-                    selector,
-                    preview,
-                    capture
-                )
+                activeRecording?.stop()
+                activeRecording = null
+
+                val camera = if (selectedMode == ShootingMode.VIDEO) {
+                    val recorder = Recorder.Builder()
+                        .setQualitySelector(QualitySelector.from(Quality.HIGHEST))
+                        .build()
+                    val vCapture = VideoCapture.withOutput(recorder)
+                    videoCapture = vCapture
+                    cameraProvider.bindToLifecycle(lifecycleOwner, selector, preview, vCapture)
+                } else {
+                    videoCapture = null
+                    cameraProvider.bindToLifecycle(lifecycleOwner, selector, preview, capture)
+                }
+
                 boundCamera = camera
                 imageCapture = capture
                 errorMessage = null
 
                 val zoomState = camera.cameraInfo.zoomState.value
-                minZoom = zoomState?.minZoomRatio ?: 1f
+                minZoom = zoomState?.minZoomRatio ?: 0.6f
                 maxZoom = zoomState?.maxZoomRatio ?: 4f
                 selectedZoom = 1f.coerceIn(minZoom, maxZoom)
                 camera.cameraControl.setZoomRatio(selectedZoom)
@@ -205,7 +323,7 @@ fun CameraScreen(
                 errorMessage = ex.localizedMessage ?: if (isArabic) {
                     "تعذّر تشغيل الكاميرا على هذا الجهاز."
                 } else {
-                    "Unable to start CameraX on this device."
+                    "Unable to start camera on this device."
                 }
             }
         }, ContextCompat.getMainExecutor(context))
@@ -213,6 +331,7 @@ fun CameraScreen(
 
     DisposableEffect(Unit) {
         onDispose {
+            activeRecording?.stop()
             runCatching {
                 ProcessCameraProvider.getInstance(context).get().unbindAll()
             }
@@ -220,283 +339,364 @@ fun CameraScreen(
     }
 
     CompositionLocalProvider(LocalLayoutDirection provides layoutDirection) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(
-                            Color(0xFF0A0E14),
-                            Color(0xFF101620),
-                            Color(0xFF070A0F)
-                        )
-                    )
+        Box(modifier = Modifier.fillMaxSize().background(Color(0xFF0A111D))) {
+            if (hasCameraPermission) {
+                AndroidView(
+                    factory = { previewView },
+                    modifier = Modifier.fillMaxSize()
                 )
-        ) {
+            } else {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CameraPermissionCard(
+                        isArabic = isArabic,
+                        onRequest = {
+                            permissionLauncher.launch(
+                                arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
+                            )
+                        }
+                    )
+                }
+            }
+
+            if (hasCameraPermission && showGrid && !showFrontOvalScreenFlash) {
+                RuleOfThirdsGridOverlay()
+            }
+
+            if (showFrontOvalScreenFlash) {
+                FrontOvalScreenFlashOverlay(
+                    isCapturing = screenFlashActive,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .statusBarsPadding()
-                    .padding(bottom = 86.dp),
+                    .padding(bottom = 84.dp),
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
-                CameraTopBar(
+                CameraGlassTopBar(
                     isArabic = isArabic,
                     deviceTier = deviceTier,
-                    flashEnabled = flashEnabled,
+                    flashState = flashState,
+                    activeFacing = activeFacing,
                     showGrid = showGrid,
-                    onToggleFlash = { flashEnabled = !flashEnabled },
+                    isRecording = activeRecording != null,
+                    recordingSeconds = recordingSeconds,
+                    onToggleFlash = {
+                        flashState = when (flashState) {
+                            FlashState.OFF -> FlashState.ON
+                            FlashState.ON -> if (activeFacing == CameraFacing.BACK) FlashState.AUTO else FlashState.OFF
+                            FlashState.AUTO -> FlashState.OFF
+                        }
+                    },
                     onToggleGrid = { showGrid = !showGrid }
                 )
 
-                // Viewfinder Area
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp)
-                        .weight(1f)
-                        .clip(RoundedCornerShape(28.dp))
-                        .background(Color(0xFF090D13))
-                        .border(
-                            width = 1.dp,
-                            color = Color.White.copy(alpha = 0.16f),
-                            shape = RoundedCornerShape(28.dp)
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (hasCameraPermission) {
-                        AndroidView(
-                            factory = { previewView },
-                            modifier = Modifier.fillMaxSize()
-                        )
-                        if (showGrid) {
-                            RuleOfThirdsGridOverlay()
-                        }
-                        LensZoomPill(
-                            presets = zoomPresets,
-                            selectedZoom = selectedZoom,
-                            onSelect = { zoom ->
-                                val clamped = zoom.coerceIn(minZoom, maxZoom)
-                                selectedZoom = clamped
-                                boundCamera?.cameraControl?.setZoomRatio(clamped)
-                            },
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .padding(bottom = 16.dp)
-                        )
-                    } else {
-                        CameraPermissionCard(
-                            isArabic = isArabic,
-                            onRequest = { permissionLauncher.launch(Manifest.permission.CAMERA) }
-                        )
-                    }
-
-                    if (errorMessage != null) {
+                if (errorMessage != null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
                         Surface(
-                            modifier = Modifier
-                                .align(Alignment.TopCenter)
-                                .padding(top = 12.dp, start = 16.dp, end = 16.dp),
-                            shape = RoundedCornerShape(14.dp),
-                            color = Color(0xCC7F1D1D)
+                            shape = RoundedCornerShape(50),
+                            color = Color(0x997F1D1D),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.35f))
                         ) {
                             Text(
                                 text = errorMessage.orEmpty(),
                                 color = Color.White,
                                 fontSize = 12.sp,
                                 textAlign = TextAlign.Center,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
                             )
                         }
                     }
+                } else {
+                    Spacer(modifier = Modifier.weight(1f))
+                }
 
-                    if (isCapturing) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(Color.Black.copy(alpha = 0.35f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            CircularProgressIndicator(color = Color.White)
+                AnimatedVisibility(
+                    visible = selectedMode == ShootingMode.PRO && hasCameraPermission,
+                    enter = fadeIn() + slideInVertically { it / 3 },
+                    exit = fadeOut() + slideOutVertically { it / 3 }
+                ) {
+                    ProModeGlassPanel(
+                        isArabic = isArabic,
+                        exposure = proExposure,
+                        contrast = proContrast,
+                        saturation = proSaturation,
+                        sharpness = proSharpness,
+                        noiseReduction = proNoiseReduction,
+                        onExposure = { proExposure = it },
+                        onContrast = { proContrast = it },
+                        onSaturation = { proSaturation = it },
+                        onSharpness = { proSharpness = it },
+                        onNoiseReduction = { proNoiseReduction = it },
+                        onReset = {
+                            proExposure = 0f
+                            proContrast = 0f
+                            proSaturation = 0f
+                            proSharpness = 0f
+                            proNoiseReduction = 0f
+                        }
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                if (hasCameraPermission) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        LensGlassZoomPill(
+                            presets = zoomPresets,
+                            selectedZoom = selectedZoom,
+                            onSelect = { zoom ->
+                                macroEnabled = false
+                                selectedZoom = zoom
+                                val clamped = zoom.coerceIn(minZoom, maxZoom)
+                                boundCamera?.cameraControl?.setZoomRatio(clamped)
+                            }
+                        )
+                        if (activeFacing == CameraFacing.BACK) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            GlassOvalPillButton(
+                                label = if (isArabic) "ماكرو" else "Macro",
+                                active = macroEnabled,
+                                onClick = {
+                                    macroEnabled = !macroEnabled
+                                    val target = if (macroEnabled) minZoom.coerceAtLeast(0.6f) else 1f
+                                    selectedZoom = target
+                                    boundCamera?.cameraControl?.setZoomRatio(target.coerceIn(minZoom, maxZoom))
+                                }
+                            )
                         }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(10.dp))
 
-                ShootingModeRow(
+                ShootingModesGlassBar(
                     selectedMode = selectedMode,
                     isArabic = isArabic,
                     onSelectMode = { selectedMode = it }
                 )
 
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(12.dp))
 
-                ShutterControlsRow(
+                ShutterGlassControlsRow(
                     isArabic = isArabic,
                     isVideoMode = selectedMode == ShootingMode.VIDEO,
+                    isRecording = activeRecording != null,
+                    isCapturing = isCapturing,
                     enabled = hasCameraPermission && !isCapturing,
-                    onOpenGallery = onOpenImageLab,
-                    onCapture = {
-                        val capture = imageCapture ?: return@ShutterControlsRow
-                        if (selectedMode == ShootingMode.VIDEO) {
-                            errorMessage = if (isArabic) {
-                                "تسجيل الفيديو عبر CameraX سيتم إضافته في المرحلة القادمة."
-                            } else {
-                                "CameraX video recording will be wired in the next milestone."
-                            }
-                            return@ShutterControlsRow
-                        }
-                        isCapturing = true
-                        errorMessage = null
-                        capturePhotoToGallery(
-                            context = context,
-                            imageCapture = capture,
-                            isArabic = isArabic,
-                            onSuccess = { savedUri, message ->
-                                isCapturing = false
-                                capturedShot = CapturedShotResult(
-                                    uri = savedUri,
-                                    mode = selectedMode,
-                                    zoomLabel = formatZoomLabel(selectedZoom),
-                                    facing = activeFacing,
-                                    savedMessage = message
-                                )
-                            },
-                            onError = { err ->
-                                isCapturing = false
-                                errorMessage = err
-                            }
-                        )
-                    },
+                    thumbBitmap = thumbBitmap,
+                    thumbPulse = thumbPulse,
+                    onOpenLab = { onOpenImageLab(lastCapturedUri) },
                     onFlipCamera = {
                         activeFacing = if (activeFacing == CameraFacing.BACK) {
                             CameraFacing.FRONT
                         } else {
                             CameraFacing.BACK
                         }
+                        macroEnabled = false
+                    },
+                    onCapture = {
+                        errorMessage = null
+                        if (selectedMode == ShootingMode.VIDEO) {
+                            val existing = activeRecording
+                            if (existing != null) {
+                                existing.stop()
+                                activeRecording = null
+                                return@ShutterGlassControlsRow
+                            }
+                            val vCapture = videoCapture ?: return@ShutterGlassControlsRow
+                            val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
+                                .format(System.currentTimeMillis())
+                            val contentValues = ContentValues().apply {
+                                put(MediaStore.MediaColumns.DISPLAY_NAME, "LGC_VID_$timestamp")
+                                put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                    put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/LiquidGlassCamera")
+                                }
+                            }
+                            val outputOptions = MediaStoreOutputOptions.Builder(
+                                context.contentResolver,
+                                MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                            ).setContentValues(contentValues).build()
+
+                            val pending = vCapture.output.prepareRecording(context, outputOptions).apply {
+                                if (hasAudioPermission) withAudioEnabled()
+                            }
+                            activeRecording = pending.start(ContextCompat.getMainExecutor(context)) { event ->
+                                if (event is VideoRecordEvent.Finalize) {
+                                    activeRecording = null
+                                    if (event.hasError()) {
+                                        errorMessage = if (isArabic) {
+                                            "تعذّر حفظ الفيديو."
+                                        } else {
+                                            "Could not save video."
+                                        }
+                                    }
+                                }
+                            }
+                            return@ShutterGlassControlsRow
+                        }
+
+                        val capture = imageCapture ?: return@ShutterGlassControlsRow
+                        isCapturing = true
+                        val useScreenFlash = activeFacing == CameraFacing.FRONT && flashState == FlashState.ON
+                        if (useScreenFlash) screenFlashActive = true
+
+                        scope.launch {
+                            if (useScreenFlash) delay(160)
+                            val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
+                                .format(System.currentTimeMillis())
+                            val contentValues = ContentValues().apply {
+                                put(MediaStore.MediaColumns.DISPLAY_NAME, "LGC_$timestamp")
+                                put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                    put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/LiquidGlassCamera")
+                                }
+                            }
+                            val outputOptions = ImageCapture.OutputFileOptions.Builder(
+                                context.contentResolver,
+                                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                                contentValues
+                            ).build()
+
+                            capture.takePicture(
+                                outputOptions,
+                                ContextCompat.getMainExecutor(context),
+                                object : ImageCapture.OnImageSavedCallback {
+                                    override fun onImageSaved(results: ImageCapture.OutputFileResults) {
+                                        val savedUri = results.savedUri
+                                        screenFlashActive = false
+                                        if (savedUri == null) {
+                                            isCapturing = false
+                                            return
+                                        }
+
+                                        scope.launch {
+                                            withContext(Dispatchers.IO) {
+                                                val modeAdj = when (selectedMode) {
+                                                    ShootingMode.NIGHT -> PhotoAdjustments(
+                                                        exposure = 0.34f,
+                                                        contrast = 0.14f,
+                                                        saturation = 0.12f,
+                                                        sharpness = 0.22f,
+                                                        noiseReduction = 0.45f
+                                                    )
+                                                    ShootingMode.PORTRAIT -> PhotoAdjustments(
+                                                        exposure = 0.06f,
+                                                        contrast = 0.16f,
+                                                        saturation = 0.10f,
+                                                        sharpness = 0.18f,
+                                                        noiseReduction = 0.18f
+                                                    )
+                                                    ShootingMode.PRO -> PhotoAdjustments(
+                                                        exposure = proExposure,
+                                                        contrast = proContrast,
+                                                        saturation = proSaturation,
+                                                        sharpness = proSharpness,
+                                                        noiseReduction = proNoiseReduction
+                                                    )
+                                                    else -> PhotoAdjustments()
+                                                }
+                                                if (modeAdj != PhotoAdjustments() || selectedMode == ShootingMode.PORTRAIT) {
+                                                    val original = loadOrientedBitmap(context, savedUri, 2048)
+                                                    if (original != null) {
+                                                        var processed = applyPhotoAdjustments(original, modeAdj)
+                                                        if (selectedMode == ShootingMode.PORTRAIT) {
+                                                            processed = applySoftPortraitBokeh(processed)
+                                                        }
+                                                        context.contentResolver.openOutputStream(savedUri)?.use { out ->
+                                                            processed.compress(Bitmap.CompressFormat.JPEG, 94, out)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            isCapturing = false
+                                            onPhotoCaptured(savedUri)
+                                        }
+                                    }
+
+                                    override fun onError(exception: ImageCaptureException) {
+                                        screenFlashActive = false
+                                        isCapturing = false
+                                        errorMessage = exception.localizedMessage ?: if (isArabic) {
+                                            "تعذّر التقاط الصورة."
+                                        } else {
+                                            "Failed to capture photo."
+                                        }
+                                    }
+                                }
+                            )
+                        }
                     }
                 )
             }
-
-            AnimatedVisibility(
-                visible = capturedShot != null,
-                enter = fadeIn(),
-                exit = fadeOut()
-            ) {
-                capturedShot?.let { shot ->
-                    PostCapturePreviewOverlay(
-                        shot = shot,
-                        isArabic = isArabic,
-                        onRetake = { capturedShot = null },
-                        onOpenLab = {
-                            capturedShot = null
-                            onOpenImageLab()
-                        }
-                    )
-                }
-            }
         }
     }
-}
-
-private fun capturePhotoToGallery(
-    context: Context,
-    imageCapture: ImageCapture,
-    isArabic: Boolean,
-    onSuccess: (Uri?, String) -> Unit,
-    onError: (String) -> Unit
-) {
-    val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(System.currentTimeMillis())
-    val fileName = "LGC_$timestamp"
-    val contentValues = ContentValues().apply {
-        put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
-        put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/LiquidGlassCamera")
-        }
-    }
-
-    val outputOptions = ImageCapture.OutputFileOptions.Builder(
-        context.contentResolver,
-        MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-        contentValues
-    ).build()
-
-    imageCapture.takePicture(
-        outputOptions,
-        ContextCompat.getMainExecutor(context),
-        object : ImageCapture.OnImageSavedCallback {
-            override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
-                val msg = if (isArabic) {
-                    "تم حفظ الصورة في المعرض: Pictures/LiquidGlassCamera"
-                } else {
-                    "Saved to gallery: Pictures/LiquidGlassCamera"
-                }
-                onSuccess(outputFileResults.savedUri, msg)
-            }
-
-            override fun onError(exception: ImageCaptureException) {
-                val err = exception.localizedMessage ?: if (isArabic) {
-                    "تعذّر التقاط الصورة."
-                } else {
-                    "Failed to capture photo."
-                }
-                onError(err)
-            }
-        }
-    )
 }
 
 @Composable
-private fun CameraPermissionCard(
-    isArabic: Boolean,
-    onRequest: () -> Unit
+private fun FrontOvalScreenFlashOverlay(
+    isCapturing: Boolean,
+    modifier: Modifier = Modifier
 ) {
-    Column(
-        modifier = Modifier.padding(horizontal = 28.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Text(
-            text = if (isArabic) "السماح بالوصول للكاميرا" else "Camera Permission Needed",
-            color = Color.White,
-            fontSize = 16.sp,
-            fontWeight = FontWeight.Bold
-        )
-        Text(
-            text = if (isArabic) {
-                "يرجى منح إذن الكاميرا لتشغيل المعاينة الحية والتقاط الصور عبر CameraX."
-            } else {
-                "Please grant camera permission to start live preview and capture photos via CameraX."
-            },
-            color = Color.White.copy(alpha = 0.72f),
-            fontSize = 13.sp,
-            textAlign = TextAlign.Center
-        )
-        Surface(
-            modifier = Modifier
-                .clip(RoundedCornerShape(50))
-                .clickable(onClick = onRequest),
-            shape = RoundedCornerShape(50),
-            color = GlassPalette.AccentPrimary
-        ) {
-            Text(
-                text = if (isArabic) "منح الإذن" else "Grant Permission",
-                color = Color.White,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
+    Canvas(modifier = modifier) {
+        val ovalWidth = size.width * 0.80f
+        val ovalHeight = size.height * 0.62f
+        val left = (size.width - ovalWidth) / 2f
+        val top = (size.height - ovalHeight) / 2f - size.height * 0.04f
+        val ovalRect = Rect(Offset(left, top), Size(ovalWidth, ovalHeight))
+
+        val cutout = Path().apply {
+            addOval(ovalRect)
+        }
+
+        clipPath(cutout, clipOp = ClipOp.Difference) {
+            drawRect(
+                color = Color.White.copy(alpha = if (isCapturing) 1f else 0.90f)
             )
         }
+
+        drawOval(
+            brush = Brush.linearGradient(
+                listOf(
+                    Color.White.copy(alpha = 0.95f),
+                    Color(0xFFE0F2FE).copy(alpha = 0.85f),
+                    Color.White.copy(alpha = 0.95f)
+                )
+            ),
+            topLeft = Offset(left, top),
+            size = Size(ovalWidth, ovalHeight),
+            style = Stroke(width = 6f)
+        )
     }
 }
 
 @Composable
-private fun CameraTopBar(
+private fun CameraGlassTopBar(
     isArabic: Boolean,
     deviceTier: DeviceTier,
-    flashEnabled: Boolean,
+    flashState: FlashState,
+    activeFacing: CameraFacing,
     showGrid: Boolean,
+    isRecording: Boolean,
+    recordingSeconds: Int,
     onToggleFlash: () -> Unit,
     onToggleGrid: () -> Unit
 ) {
@@ -507,36 +707,75 @@ private fun CameraTopBar(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Surface(
-            shape = RoundedCornerShape(50),
-            color = Color.White.copy(alpha = 0.12f),
-            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f))
-        ) {
-            Text(
-                text = when (deviceTier) {
-                    DeviceTier.FLAGSHIP -> if (isArabic) "معالجة فائقة" else "Flagship AI"
-                    DeviceTier.UPPER_MID -> if (isArabic) "معالجة متقدمة" else "Enhanced"
-                    DeviceTier.MID_RANGE -> if (isArabic) "معالجة متوازنة" else "Balanced"
-                    DeviceTier.ECONOMY -> if (isArabic) "معالجة خفيفة" else "Lite"
-                },
-                color = Color.White,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-            )
+        if (isRecording) {
+            val mins = recordingSeconds / 60
+            val secs = recordingSeconds % 60
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = Color(0xAAE11D48),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.50f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(Color.White)
+                    )
+                    Text(
+                        text = String.format(Locale.US, "%02d:%02d", mins, secs),
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        } else {
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = Color.White.copy(alpha = 0.14f),
+                border = BorderStroke(
+                    1.dp,
+                    Brush.linearGradient(
+                        listOf(Color.White.copy(alpha = 0.62f), Color.White.copy(alpha = 0.16f))
+                    )
+                )
+            ) {
+                Text(
+                    text = when (deviceTier) {
+                        DeviceTier.FLAGSHIP -> if (isArabic) "فائق" else "Flagship"
+                        DeviceTier.UPPER_MID -> if (isArabic) "متقدم" else "Enhanced"
+                        DeviceTier.MID_RANGE -> if (isArabic) "متوازن" else "Balanced"
+                        DeviceTier.ECONOMY -> if (isArabic) "خفيف" else "Lite"
+                    },
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                )
+            }
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TopTogglePill(
-                label = if (flashEnabled) {
-                    if (isArabic) "فلاش: يعمل" else "Flash ON"
+            val flashLabel = when (flashState) {
+                FlashState.ON -> if (activeFacing == CameraFacing.FRONT) {
+                    if (isArabic) "فلاش شاشة" else "Screen Flash"
                 } else {
-                    if (isArabic) "فلاش: إيقاف" else "Flash OFF"
-                },
-                active = flashEnabled,
+                    if (isArabic) "فلاش: يعمل" else "Flash ON"
+                }
+                FlashState.AUTO -> if (isArabic) "فلاش: تلقائي" else "Flash Auto"
+                FlashState.OFF -> if (isArabic) "فلاش: إيقاف" else "Flash OFF"
+            }
+            GlassOvalPillButton(
+                label = flashLabel,
+                active = flashState != FlashState.OFF,
                 onClick = onToggleFlash
             )
-            TopTogglePill(
+            GlassOvalPillButton(
                 label = if (isArabic) "شبكة" else "Grid",
                 active = showGrid,
                 onClick = onToggleGrid
@@ -546,81 +785,73 @@ private fun CameraTopBar(
 }
 
 @Composable
-private fun TopTogglePill(
+private fun GlassOvalPillButton(
     label: String,
     active: Boolean,
     onClick: () -> Unit
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.90f else 1f,
+        animationSpec = spring(dampingRatio = 0.62f, stiffness = 420f),
+        label = "pillScale"
+    )
     Surface(
         modifier = Modifier
+            .scale(scale)
             .clip(RoundedCornerShape(50))
-            .clickable(onClick = onClick),
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                onClick = onClick
+            ),
         shape = RoundedCornerShape(50),
-        color = if (active) Color(0xFFE11D48).copy(alpha = 0.85f) else Color.White.copy(alpha = 0.10f),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = if (active) 0.35f else 0.14f))
+        color = when {
+            active -> Color.White.copy(alpha = 0.28f)
+            pressed -> Color.White.copy(alpha = 0.24f)
+            else -> Color.White.copy(alpha = 0.14f)
+        },
+        border = BorderStroke(
+            width = if (pressed || active) 1.4.dp else 1.dp,
+            brush = Brush.linearGradient(
+                listOf(
+                    Color.White.copy(alpha = if (pressed || active) 0.85f else 0.55f),
+                    Color(0xFF38BDF8).copy(alpha = if (active) 0.65f else 0.18f),
+                    Color.White.copy(alpha = 0.18f)
+                )
+            )
+        )
     ) {
         Text(
             text = label,
             color = Color.White,
             fontSize = 11.sp,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp)
         )
     }
 }
 
 @Composable
-private fun RuleOfThirdsGridOverlay() {
-    Box(modifier = Modifier.fillMaxSize()) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            Spacer(modifier = Modifier.weight(1f))
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(0.75.dp)
-                    .background(Color.White.copy(alpha = 0.22f))
-            )
-            Spacer(modifier = Modifier.weight(1f))
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(0.75.dp)
-                    .background(Color.White.copy(alpha = 0.22f))
-            )
-            Spacer(modifier = Modifier.weight(1f))
-        }
-        Row(modifier = Modifier.fillMaxSize()) {
-            Spacer(modifier = Modifier.weight(1f))
-            Box(
-                modifier = Modifier
-                    .width(0.75.dp)
-                    .fillMaxSize()
-                    .background(Color.White.copy(alpha = 0.22f))
-            )
-            Spacer(modifier = Modifier.weight(1f))
-            Box(
-                modifier = Modifier
-                    .width(0.75.dp)
-                    .fillMaxSize()
-                    .background(Color.White.copy(alpha = 0.22f))
-            )
-            Spacer(modifier = Modifier.weight(1f))
-        }
-    }
-}
-
-@Composable
-private fun LensZoomPill(
+private fun LensGlassZoomPill(
     presets: List<Float>,
     selectedZoom: Float,
-    onSelect: (Float) -> Unit,
-    modifier: Modifier = Modifier
+    onSelect: (Float) -> Unit
 ) {
     Surface(
-        modifier = modifier,
         shape = RoundedCornerShape(50),
-        color = Color.Black.copy(alpha = 0.45f),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f))
+        color = Color.White.copy(alpha = 0.14f),
+        border = BorderStroke(
+            1.2.dp,
+            Brush.linearGradient(
+                listOf(
+                    Color.White.copy(alpha = 0.65f),
+                    Color.White.copy(alpha = 0.16f),
+                    Color(0xFF38BDF8).copy(alpha = 0.35f)
+                )
+            )
+        )
     ) {
         Row(
             modifier = Modifier.padding(4.dp),
@@ -628,19 +859,34 @@ private fun LensZoomPill(
             verticalAlignment = Alignment.CenterVertically
         ) {
             presets.forEach { zoom ->
-                val selected = kotlin.math.abs(selectedZoom - zoom) < 0.08f
+                val selected = abs(selectedZoom - zoom) < 0.08f
+                val interaction = remember { MutableInteractionSource() }
+                val pressed by interaction.collectIsPressedAsState()
+                val scale by animateFloatAsState(
+                    targetValue = if (pressed) 0.88f else 1f,
+                    animationSpec = spring(dampingRatio = 0.6f),
+                    label = "zoomScale"
+                )
                 Box(
                     modifier = Modifier
                         .size(if (selected) 38.dp else 34.dp)
+                        .scale(scale)
                         .clip(CircleShape)
-                        .background(if (selected) Color.White else Color.Transparent)
-                        .clickable { onSelect(zoom) },
+                        .background(
+                            if (selected) Color.White.copy(alpha = 0.90f)
+                            else if (pressed) Color.White.copy(alpha = 0.24f)
+                            else Color.Transparent
+                        )
+                        .clickable(
+                            interactionSource = interaction,
+                            indication = null
+                        ) { onSelect(zoom) },
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = formatZoomLabel(zoom),
                         color = if (selected) Color(0xFF0F172A) else Color.White,
-                        fontSize = if (selected) 12.sp else 11.sp,
+                        fontSize = if (selected) 11.sp else 10.sp,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                     )
                 }
@@ -650,135 +896,343 @@ private fun LensZoomPill(
 }
 
 @Composable
-private fun ShootingModeRow(
+private fun ShootingModesGlassBar(
     selectedMode: ShootingMode,
     isArabic: Boolean,
     onSelectMode: (ShootingMode) -> Unit
 ) {
-    Row(
+    val modes = ShootingMode.entries
+    val selectedIndex = modes.indexOf(selectedMode).coerceAtLeast(0)
+
+    Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        ShootingMode.entries.forEach { mode ->
-            val selected = mode == selectedMode
-            Surface(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(50))
-                    .clickable { onSelectMode(mode) },
-                shape = RoundedCornerShape(50),
-                color = if (selected) Color.White.copy(alpha = 0.18f) else Color.Transparent,
-                border = if (selected) BorderStroke(1.dp, Color.White.copy(alpha = 0.30f)) else null
-            ) {
-                Text(
-                    text = if (isArabic) mode.labelAr else mode.labelEn,
-                    color = if (selected) Color.White else Color.White.copy(alpha = 0.58f),
-                    fontSize = 13.sp,
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+            .padding(horizontal = 16.dp),
+        shape = RoundedCornerShape(50),
+        color = Color.White.copy(alpha = 0.14f),
+        border = BorderStroke(
+            1.2.dp,
+            Brush.linearGradient(
+                listOf(
+                    Color.White.copy(alpha = 0.65f),
+                    Color.White.copy(alpha = 0.18f),
+                    Color(0xFFE11D48).copy(alpha = 0.30f)
                 )
+            )
+        )
+    ) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(4.dp)
+        ) {
+            val itemWidth = maxWidth / modes.size
+            val indicatorOffset by animateDpAsState(
+                targetValue = itemWidth * selectedIndex,
+                animationSpec = spring(dampingRatio = 0.76f, stiffness = 360f),
+                label = "modeOvalOffset"
+            )
+
+            Box(
+                modifier = Modifier
+                    .offset(x = indicatorOffset)
+                    .width(itemWidth)
+                    .height(34.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(Color.White.copy(alpha = 0.24f))
+                    .border(
+                        width = 1.2.dp,
+                        brush = Brush.linearGradient(
+                            listOf(
+                                Color.White.copy(alpha = 0.88f),
+                                Color(0xFF38BDF8).copy(alpha = 0.55f),
+                                Color.White.copy(alpha = 0.25f)
+                            )
+                        ),
+                        shape = RoundedCornerShape(50)
+                    )
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                modes.forEach { mode ->
+                    val selected = mode == selectedMode
+                    Box(
+                        modifier = Modifier
+                            .width(itemWidth)
+                            .height(34.dp)
+                            .clip(RoundedCornerShape(50))
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) { onSelectMode(mode) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (isArabic) mode.labelAr else mode.labelEn,
+                            color = if (selected) Color.White else Color.White.copy(alpha = 0.72f),
+                            fontSize = 11.5.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1
+                        )
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun ShutterControlsRow(
+private fun ProModeGlassPanel(
+    isArabic: Boolean,
+    exposure: Float,
+    contrast: Float,
+    saturation: Float,
+    sharpness: Float,
+    noiseReduction: Float,
+    onExposure: (Float) -> Unit,
+    onContrast: (Float) -> Unit,
+    onSaturation: (Float) -> Unit,
+    onSharpness: (Float) -> Unit,
+    onNoiseReduction: (Float) -> Unit,
+    onReset: () -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp),
+        shape = RoundedCornerShape(22.dp),
+        color = Color.White.copy(alpha = 0.14f),
+        border = BorderStroke(
+            1.2.dp,
+            Brush.linearGradient(
+                listOf(
+                    Color.White.copy(alpha = 0.65f),
+                    Color.White.copy(alpha = 0.16f),
+                    Color(0xFF38BDF8).copy(alpha = 0.35f)
+                )
+            )
+        )
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (isArabic) "أدوات التصوير الاحترافي" else "Pro Controls",
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = if (isArabic) "ضبط" else "Reset",
+                    color = Color(0xFFBAE6FD),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.clickable(onClick = onReset)
+                )
+            }
+            CompactProSlider(if (isArabic) "الإضاءة" else "Exposure", exposure, -1f..1f, onExposure)
+            CompactProSlider(if (isArabic) "التباين" else "Contrast", contrast, -1f..1f, onContrast)
+            CompactProSlider(if (isArabic) "الألوان" else "Colors", saturation, -1f..1f, onSaturation)
+            CompactProSlider(if (isArabic) "الحدة" else "Sharpness", sharpness, 0f..1f, onSharpness)
+            CompactProSlider(if (isArabic) "التشويش" else "Denoise", noiseReduction, 0f..1f, onNoiseReduction)
+        }
+    }
+}
+
+@Composable
+private fun CompactProSlider(
+    label: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    onChange: (Float) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = label,
+            color = Color.White,
+            fontSize = 11.sp,
+            modifier = Modifier.width(58.dp)
+        )
+        Slider(
+            value = value,
+            onValueChange = onChange,
+            valueRange = range,
+            modifier = Modifier
+                .weight(1f)
+                .height(28.dp),
+            colors = SliderDefaults.colors(
+                thumbColor = Color.White,
+                activeTrackColor = Color(0xFF38BDF8),
+                inactiveTrackColor = Color.White.copy(alpha = 0.28f)
+            )
+        )
+    }
+}
+
+@Composable
+private fun ShutterGlassControlsRow(
     isArabic: Boolean,
     isVideoMode: Boolean,
+    isRecording: Boolean,
+    isCapturing: Boolean,
     enabled: Boolean,
-    onOpenGallery: () -> Unit,
-    onCapture: () -> Unit,
-    onFlipCamera: () -> Unit
+    thumbBitmap: Bitmap?,
+    thumbPulse: Boolean,
+    onOpenLab: () -> Unit,
+    onFlipCamera: () -> Unit,
+    onCapture: () -> Unit
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed && enabled) 0.90f else 1f,
+    val shutterInteraction = remember { MutableInteractionSource() }
+    val shutterPressed by shutterInteraction.collectIsPressedAsState()
+    val shutterScale by animateFloatAsState(
+        targetValue = if (shutterPressed && enabled) 0.90f else 1f,
+        animationSpec = spring(dampingRatio = 0.6f, stiffness = 420f),
         label = "shutterScale"
+    )
+    val thumbScale by animateFloatAsState(
+        targetValue = if (thumbPulse) 1.14f else 1f,
+        animationSpec = spring(dampingRatio = 0.55f),
+        label = "thumbPulse"
     )
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 28.dp),
+            .padding(horizontal = 30.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
+        val labInteraction = remember { MutableInteractionSource() }
+        val labPressed by labInteraction.collectIsPressedAsState()
         Surface(
             modifier = Modifier
-                .size(52.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .clickable(onClick = onOpenGallery),
-            shape = RoundedCornerShape(16.dp),
-            color = Color.White.copy(alpha = 0.12f),
-            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f))
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Text(
-                    text = if (isArabic) "المختبر" else "Lab",
-                    color = Color.White,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-        }
-
-        Box(
-            modifier = Modifier
-                .size(80.dp)
-                .scale(scale)
-                .clip(CircleShape)
-                .border(
-                    width = 3.dp,
-                    brush = Brush.linearGradient(
-                        listOf(Color(0xFFE5E7EB), Color(0xFF94A3B8), Color(0xFFF8FAFC))
-                    ),
-                    shape = CircleShape
-                )
+                .size(54.dp)
+                .scale(if (labPressed) 0.90f else thumbScale)
+                .clip(RoundedCornerShape(18.dp))
                 .clickable(
-                    enabled = enabled,
-                    interactionSource = interactionSource,
+                    interactionSource = labInteraction,
                     indication = null,
-                    onClick = onCapture
+                    onClick = onOpenLab
                 ),
-            contentAlignment = Alignment.Center
+            shape = RoundedCornerShape(18.dp),
+            color = Color.White.copy(alpha = 0.16f),
+            border = BorderStroke(
+                1.4.dp,
+                Brush.linearGradient(
+                    listOf(Color.White.copy(alpha = 0.78f), Color.White.copy(alpha = 0.22f))
+                )
+            )
         ) {
-            Box(
-                modifier = Modifier
-                    .size(64.dp)
-                    .clip(CircleShape)
-                    .background(
-                        if (isVideoMode) {
-                            Brush.linearGradient(listOf(Color(0xFFEF4444), Color(0xFFBE123C)))
-                        } else {
-                            Brush.linearGradient(listOf(Color.White, Color(0xFFE2E8F0)))
-                        }
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                if (!isVideoMode) {
-                    Box(
-                        modifier = Modifier
-                            .size(16.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFFE11D48).copy(alpha = if (enabled) 0.92f else 0.4f))
+            if (thumbBitmap != null) {
+                Image(
+                    bitmap = thumbBitmap.asImageBitmap(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        text = if (isArabic) "المختبر" else "Lab",
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
                     )
                 }
             }
         }
 
+        Box(
+            modifier = Modifier
+                .size(82.dp)
+                .scale(shutterScale)
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = if (shutterPressed) 0.26f else 0.14f))
+                .border(
+                    width = 2.8.dp,
+                    brush = Brush.linearGradient(
+                        listOf(Color.White, Color(0xFFCBD5E1), Color.White)
+                    ),
+                    shape = CircleShape
+                )
+                .clickable(
+                    enabled = enabled,
+                    interactionSource = shutterInteraction,
+                    indication = null,
+                    onClick = onCapture
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            if (isCapturing) {
+                CircularProgressIndicator(
+                    color = Color.White,
+                    strokeWidth = 2.5.dp,
+                    modifier = Modifier.size(34.dp)
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(if (isRecording) 30.dp else 62.dp)
+                        .clip(if (isRecording) RoundedCornerShape(8.dp) else CircleShape)
+                        .background(
+                            if (isVideoMode) {
+                                Brush.linearGradient(listOf(Color(0xFFEF4444), Color(0xFFBE123C)))
+                            } else {
+                                Brush.linearGradient(listOf(Color.White.copy(alpha = 0.94f), Color(0xFFE2E8F0)))
+                            }
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (!isVideoMode) {
+                        Box(
+                            modifier = Modifier
+                                .size(16.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFFE11D48).copy(alpha = if (enabled) 0.94f else 0.4f))
+                        )
+                    }
+                }
+            }
+        }
+
+        val flipInteraction = remember { MutableInteractionSource() }
+        val flipPressed by flipInteraction.collectIsPressedAsState()
+        val flipScale by animateFloatAsState(
+            targetValue = if (flipPressed) 0.90f else 1f,
+            animationSpec = spring(dampingRatio = 0.62f),
+            label = "flipScale"
+        )
         Surface(
             modifier = Modifier
-                .size(52.dp)
+                .size(54.dp)
+                .scale(flipScale)
                 .clip(CircleShape)
-                .clickable(onClick = onFlipCamera),
+                .clickable(
+                    interactionSource = flipInteraction,
+                    indication = null,
+                    onClick = onFlipCamera
+                ),
             shape = CircleShape,
-            color = Color.White.copy(alpha = 0.12f),
-            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f))
+            color = Color.White.copy(alpha = if (flipPressed) 0.28f else 0.16f),
+            border = BorderStroke(
+                1.4.dp,
+                Brush.linearGradient(
+                    listOf(Color.White.copy(alpha = 0.78f), Color.White.copy(alpha = 0.22f))
+                )
+            )
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Text(
@@ -793,122 +1247,134 @@ private fun ShutterControlsRow(
 }
 
 @Composable
-private fun PostCapturePreviewOverlay(
-    shot: CapturedShotResult,
+private fun CameraPermissionCard(
     isArabic: Boolean,
-    onRetake: () -> Unit,
-    onOpenLab: () -> Unit
+    onRequest: () -> Unit
 ) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color(0xF006090F))
-            .padding(20.dp),
-        contentAlignment = Alignment.Center
+    Surface(
+        modifier = Modifier.padding(horizontal = 28.dp),
+        shape = RoundedCornerShape(24.dp),
+        color = Color.White.copy(alpha = 0.14f),
+        border = BorderStroke(1.2.dp, Color.White.copy(alpha = 0.45f))
     ) {
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(28.dp),
-            color = Color(0xFF131B27),
-            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f))
+        Column(
+            modifier = Modifier.padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Column(
-                modifier = Modifier.padding(20.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+            Text(
+                text = if (isArabic) "السماح بالوصول للكاميرا" else "Camera Permission Needed",
+                color = Color.White,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = if (isArabic) {
+                    "اسمح للتطبيق بالوصول للكاميرا والميكروفون عشان تشتغل كل أوضاع الصور والفيديو."
+                } else {
+                    "Allow camera and microphone access to enable all photo and video modes."
+                },
+                color = Color.White.copy(alpha = 0.78f),
+                fontSize = 13.sp,
+                textAlign = TextAlign.Center
+            )
+            Surface(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .clickable(onClick = onRequest),
+                shape = RoundedCornerShape(50),
+                color = GlassPalette.AccentPrimary
             ) {
                 Text(
-                    text = if (isArabic) "تم الالتقاط والحفظ" else "Captured & Saved",
+                    text = if (isArabic) "منح الإذن" else "Grant Permission",
                     color = Color.White,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.Bold
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
                 )
-                Text(
-                    text = if (isArabic) {
-                        "${shot.mode.labelAr} • ${shot.zoomLabel} • ${
-                            if (shot.facing == CameraFacing.BACK) "خلفية" else "أمامية"
-                        }"
-                    } else {
-                        "${shot.mode.labelEn} • ${shot.zoomLabel} • ${
-                            if (shot.facing == CameraFacing.BACK) "Rear" else "Front"
-                        }"
-                    },
-                    color = Color.White.copy(alpha = 0.78f),
-                    fontSize = 13.sp
-                )
-                Text(
-                    text = shot.savedMessage,
-                    color = Color(0xFF6EE7B7),
-                    fontSize = 11.sp,
-                    textAlign = TextAlign.Center
-                )
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Surface(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(50))
-                            .clickable(onClick = onRetake),
-                        shape = RoundedCornerShape(50),
-                        color = Color.White.copy(alpha = 0.12f),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f))
-                    ) {
-                        Box(
-                            modifier = Modifier.padding(vertical = 12.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = if (isArabic) "إعادة التصوير" else "Retake",
-                                color = Color.White,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
-
-                    Surface(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(50))
-                            .clickable(onClick = onOpenLab),
-                        shape = RoundedCornerShape(50),
-                        color = GlassPalette.AccentPrimary
-                    ) {
-                        Box(
-                            modifier = Modifier.padding(vertical = 12.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = if (isArabic) "فتح في المختبر" else "Open in Lab",
-                                color = Color.White,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
-                }
             }
         }
     }
 }
 
-private fun buildZoomPresets(minZoom: Float, maxZoom: Float, facing: CameraFacing): List<Float> {
-    if (facing == CameraFacing.FRONT) return listOf(1f)
-    val candidates = mutableListOf<Float>()
-    if (minZoom <= 0.7f) candidates.add(0.6f)
-    candidates.add(1f)
-    if (maxZoom >= 2f) candidates.add(2f)
-    if (maxZoom >= 3f) candidates.add(3f)
-    return candidates.distinct()
+@Composable
+private fun RuleOfThirdsGridOverlay() {
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            Spacer(modifier = Modifier.weight(1f))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(0.7.dp)
+                    .background(Color.White.copy(alpha = 0.22f))
+            )
+            Spacer(modifier = Modifier.weight(1f))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(0.7.dp)
+                    .background(Color.White.copy(alpha = 0.22f))
+            )
+            Spacer(modifier = Modifier.weight(1f))
+        }
+        Row(modifier = Modifier.fillMaxSize()) {
+            Spacer(modifier = Modifier.weight(1f))
+            Box(
+                modifier = Modifier
+                    .width(0.7.dp)
+                    .fillMaxSize()
+                    .background(Color.White.copy(alpha = 0.22f))
+            )
+            Spacer(modifier = Modifier.weight(1f))
+            Box(
+                modifier = Modifier
+                    .width(0.7.dp)
+                    .fillMaxSize()
+                    .background(Color.White.copy(alpha = 0.22f))
+            )
+            Spacer(modifier = Modifier.weight(1f))
+        }
+    }
+}
+
+private fun applySoftPortraitBokeh(src: Bitmap): Bitmap {
+    val w = src.width
+    val h = src.height
+    val tiny = Bitmap.createScaledBitmap(src, (w / 10).coerceAtLeast(1), (h / 10).coerceAtLeast(1), true)
+    val blurred = Bitmap.createScaledBitmap(tiny, w, h, true)
+
+    val out = IntArray(w * h)
+    val sharpPx = IntArray(w * h)
+    val blurPx = IntArray(w * h)
+    src.getPixels(sharpPx, 0, w, 0, 0, w, h)
+    blurred.getPixels(blurPx, 0, w, 0, 0, w, h)
+
+    val cx = w / 2f
+    val cy = h / 2f
+    val rx = w * 0.36f
+    val ry = h * 0.42f
+
+    for (y in 0 until h) {
+        for (x in 0 until w) {
+            val dx = (x - cx) / rx
+            val dy = (y - cy) / ry
+            val dist = sqrt(dx * dx + dy * dy)
+            val blurMix = ((dist - 0.72f) / 0.60f).coerceIn(0f, 1f)
+            val sharpMix = 1f - blurMix
+            val idx = y * w + x
+            val s = sharpPx[idx]
+            val b = blurPx[idx]
+            val r = (((s shr 16) and 0xFF) * sharpMix + ((b shr 16) and 0xFF) * blurMix).roundToInt()
+            val g = (((s shr 8) and 0xFF) * sharpMix + ((b shr 8) and 0xFF) * blurMix).roundToInt()
+            val bl = ((s and 0xFF) * sharpMix + (b and 0xFF) * blurMix).roundToInt()
+            out[idx] = (0xFF shl 24) or (r shl 16) or (g shl 8) or bl
+        }
+    }
+    return Bitmap.createBitmap(out, w, h, Bitmap.Config.ARGB_8888)
 }
 
 private fun formatZoomLabel(zoom: Float): String {
-    return if (kotlin.math.abs(zoom - zoom.toInt()) < 0.08f) {
+    return if (abs(zoom - zoom.toInt()) < 0.08f) {
         "${zoom.toInt()}x"
     } else {
         String.format(Locale.US, "%.1fx", zoom)
