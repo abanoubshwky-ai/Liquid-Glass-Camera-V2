@@ -10,20 +10,34 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -64,7 +78,6 @@ import com.liquidglass.camera.ui.ScanStepState
 import com.liquidglass.camera.ui.SmartPhotoLabScreen
 import com.liquidglass.camera.ui.i18n.AppLanguage
 import com.liquidglass.camera.ui.i18n.stringsFor
-import com.liquidglass.camera.ui.theme.GlassPalette
 import com.liquidglass.camera.ui.theme.LiquidGlassTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -127,10 +140,11 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
+                    // Calm, luxurious pacing so each card enters smoothly one by one
                     for (step in ScanStepId.entries) {
                         freshStates[step] = ScanStepState.SCANNING
                         scanStates = freshStates.toMap()
-                        delay(420L)
+                        delay(820L)
 
                         if (step == ScanStepId.CAMERAS) {
                             probeJob.join()
@@ -145,12 +159,12 @@ class MainActivity : ComponentActivity() {
                         }
                         freshStates[step] = stepState
                         scanStates = freshStates.toMap()
-                        delay(150L)
+                        delay(420L)
                     }
 
                     probeJob.join()
                     report = collected
-                    delay(180L)
+                    delay(480L)
                     isScanComplete = true
                 }
 
@@ -167,81 +181,102 @@ class MainActivity : ComponentActivity() {
                         }
                     )
                 } else {
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        when (activeTab) {
-                            AppTab.DEVICE_SCAN -> CapabilityDashboardScreen(
-                                language = language,
-                                onLanguageChange = { newLanguage ->
-                                    scope.launch { preferencesStore.setLanguage(newLanguage) }
-                                },
-                                scanStates = scanStates,
-                                isScanComplete = isScanComplete,
-                                report = report,
-                                plan = plan,
-                                preferences = preferences,
-                                onCloudToggle = { enabled ->
-                                    scope.launch { preferencesStore.setCloudProcessingEnabled(enabled) }
-                                },
-                                onWifiOnlyToggle = { wifiOnly ->
-                                    scope.launch { preferencesStore.setWifiOnlyForCloud(wifiOnly) }
-                                },
-                                onQualityChange = { quality ->
-                                    scope.launch { preferencesStore.setQualityPreference(quality) }
-                                },
-                                onRescan = {
-                                    scanRunId += 1
-                                },
-                                onCopyReport = {
-                                    val currentReport = report
-                                    val currentPlan = plan
-                                    if (currentReport != null && currentPlan != null) {
-                                        val text = engine.formatShareableReport(currentReport, currentPlan, preferences)
-                                        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                        clipboard.setPrimaryClip(ClipData.newPlainText("Liquid Glass Report", text))
+                    Box(modifier = Modifier.fillMaxSize().background(ComposeColor(0xFF070C14))) {
+                        // Smooth directional slide + fade transition between the 3 tabs
+                        val isRtl = language.isRtl
+                        AnimatedContent(
+                            targetState = activeTab,
+                            transitionSpec = {
+                                val forward = targetState.ordinal > initialState.ordinal
+                                val dir = if (isRtl) (if (forward) -1 else 1) else (if (forward) 1 else -1)
+                                (slideInHorizontally(
+                                    animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing)
+                                ) { width -> dir * (width / 3) } +
+                                    fadeIn(tween(durationMillis = 300, easing = FastOutSlowInEasing)))
+                                    .togetherWith(
+                                        slideOutHorizontally(
+                                            animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing)
+                                        ) { width -> -dir * (width / 4) } +
+                                            fadeOut(tween(durationMillis = 220))
+                                    )
+                            },
+                            label = "tabSlideTransition",
+                            modifier = Modifier.fillMaxSize()
+                        ) { tab ->
+                            when (tab) {
+                                AppTab.DEVICE_SCAN -> CapabilityDashboardScreen(
+                                    language = language,
+                                    onLanguageChange = { newLanguage ->
+                                        scope.launch { preferencesStore.setLanguage(newLanguage) }
+                                    },
+                                    scanStates = scanStates,
+                                    isScanComplete = isScanComplete,
+                                    report = report,
+                                    plan = plan,
+                                    preferences = preferences,
+                                    onCloudToggle = { enabled ->
+                                        scope.launch { preferencesStore.setCloudProcessingEnabled(enabled) }
+                                    },
+                                    onWifiOnlyToggle = { wifiOnly ->
+                                        scope.launch { preferencesStore.setWifiOnlyForCloud(wifiOnly) }
+                                    },
+                                    onQualityChange = { quality ->
+                                        scope.launch { preferencesStore.setQualityPreference(quality) }
+                                    },
+                                    onRescan = {
+                                        scanRunId += 1
+                                    },
+                                    onCopyReport = {
+                                        val currentReport = report
+                                        val currentPlan = plan
+                                        if (currentReport != null && currentPlan != null) {
+                                            val text = engine.formatShareableReport(currentReport, currentPlan, preferences)
+                                            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                            clipboard.setPrimaryClip(ClipData.newPlainText("Liquid Glass Report", text))
+                                        }
                                     }
-                                }
-                            )
+                                )
 
-                            AppTab.CAMERA -> CameraScreen(
-                                language = language,
-                                report = report,
-                                deviceTier = plan?.tier ?: DeviceTier.MID_RANGE,
-                                cloudProcessingEnabled = preferences.cloudProcessingEnabled,
-                                onToggleCloudProcessing = { enabled ->
-                                    scope.launch { preferencesStore.setCloudProcessingEnabled(enabled) }
-                                },
-                                lastCapturedUri = lastCapturedUri,
-                                onPhotoCaptured = { uri ->
-                                    lastCapturedUri = uri
-                                },
-                                onOpenImageLab = { uri ->
-                                    if (uri != null) lastCapturedUri = uri
-                                    activeTab = AppTab.IMAGE_LAB
-                                }
-                            )
+                                AppTab.CAMERA -> CameraScreen(
+                                    language = language,
+                                    report = report,
+                                    deviceTier = plan?.tier ?: DeviceTier.MID_RANGE,
+                                    cloudProcessingEnabled = preferences.cloudProcessingEnabled,
+                                    onToggleCloudProcessing = { enabled ->
+                                        scope.launch { preferencesStore.setCloudProcessingEnabled(enabled) }
+                                    },
+                                    lastCapturedUri = lastCapturedUri,
+                                    onPhotoCaptured = { uri ->
+                                        lastCapturedUri = uri
+                                    },
+                                    onOpenImageLab = { uri ->
+                                        if (uri != null) lastCapturedUri = uri
+                                        activeTab = AppTab.IMAGE_LAB
+                                    }
+                                )
 
-                            AppTab.IMAGE_LAB -> SmartPhotoLabScreen(
-                                language = language,
-                                onLanguageChange = { newLanguage ->
-                                    scope.launch { preferencesStore.setLanguage(newLanguage) }
-                                },
-                                deviceTier = plan?.tier ?: DeviceTier.MID_RANGE,
-                                qualityPreference = preferences.qualityPreference,
-                                initialPhotoUri = lastCapturedUri
-                            )
+                                AppTab.IMAGE_LAB -> SmartPhotoLabScreen(
+                                    language = language,
+                                    onLanguageChange = { newLanguage ->
+                                        scope.launch { preferencesStore.setLanguage(newLanguage) }
+                                    },
+                                    deviceTier = plan?.tier ?: DeviceTier.MID_RANGE,
+                                    qualityPreference = preferences.qualityPreference,
+                                    initialPhotoUri = lastCapturedUri
+                                )
+                            }
                         }
 
-                        val darkSurface = true
+                        // Translucent refractive Liquid Glass bottom navigation pill with persistent smooth sliding bubble
                         val cameraLabel = if (language == AppLanguage.ARABIC) "الكاميرا" else "Camera"
                         CompositionLocalProvider(
-                            LocalLayoutDirection provides if (language.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
+                            LocalLayoutDirection provides if (isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
                         ) {
                             FloatingGlassTabBar(
                                 activeTab = activeTab,
                                 scanLabel = strings.tabDeviceScan,
                                 cameraLabel = cameraLabel,
                                 labLabel = strings.tabImageLab,
-                                darkSurface = darkSurface,
                                 onSelect = { activeTab = it },
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
@@ -262,10 +297,12 @@ private fun FloatingGlassTabBar(
     scanLabel: String,
     cameraLabel: String,
     labLabel: String,
-    darkSurface: Boolean,
     onSelect: (AppTab) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val tabs = AppTab.entries
+    val selectedIndex = tabs.indexOf(activeTab).coerceAtLeast(0)
+
     Surface(
         modifier = modifier
             .fillMaxWidth()
@@ -276,54 +313,81 @@ private fun FloatingGlassTabBar(
                 spotColor = ComposeColor(0x28000000)
             ),
         shape = RoundedCornerShape(50),
-        color = if (darkSurface) ComposeColor.White.copy(alpha = 0.14f) else ComposeColor(0xDDF8FAFC),
+        color = ComposeColor.White.copy(alpha = 0.14f),
         border = BorderStroke(
             1.2.dp,
             Brush.linearGradient(
                 listOf(
-                    ComposeColor.White.copy(alpha = if (darkSurface) 0.58f else 0.90f),
-                    ComposeColor.White.copy(alpha = if (darkSurface) 0.18f else 0.45f),
+                    ComposeColor.White.copy(alpha = 0.58f),
+                    ComposeColor.White.copy(alpha = 0.18f),
                     ComposeColor(0xFF38BDF8).copy(alpha = 0.35f)
                 )
             )
         )
     ) {
-        Row(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(
                     Brush.horizontalGradient(
                         listOf(
-                            ComposeColor.White.copy(alpha = if (darkSurface) 0.08f else 0.25f),
+                            ComposeColor.White.copy(alpha = 0.08f),
                             ComposeColor.Transparent,
-                            ComposeColor.White.copy(alpha = if (darkSurface) 0.06f else 0.15f)
+                            ComposeColor.White.copy(alpha = 0.06f)
                         )
                     )
                 )
-                .padding(5.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                .padding(5.dp)
         ) {
-            GlassTabPillButton(
-                label = scanLabel,
-                selected = activeTab == AppTab.DEVICE_SCAN,
-                darkSurface = darkSurface,
-                onClick = { onSelect(AppTab.DEVICE_SCAN) },
-                modifier = Modifier.weight(1f)
+            val slotWidth = maxWidth / tabs.size
+            // Balanced, smooth liquid bubble speed (neither snapping too fast nor dragging)
+            val bubbleOffset by animateDpAsState(
+                targetValue = slotWidth * selectedIndex,
+                animationSpec = spring(dampingRatio = 0.74f, stiffness = 175f),
+                label = "navGlassBubbleOffset"
             )
-            GlassTabPillButton(
-                label = cameraLabel,
-                selected = activeTab == AppTab.CAMERA,
-                darkSurface = darkSurface,
-                onClick = { onSelect(AppTab.CAMERA) },
-                modifier = Modifier.weight(1f)
+
+            // Persistent floating liquid glass bubble around ONLY the active tab
+            Box(
+                modifier = Modifier
+                    .offset(x = bubbleOffset)
+                    .width(slotWidth)
+                    .height(40.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(ComposeColor.White.copy(alpha = 0.24f))
+                    .border(
+                        width = 1.2.dp,
+                        brush = Brush.linearGradient(
+                            listOf(
+                                ComposeColor.White.copy(alpha = 0.80f),
+                                ComposeColor(0xFF7DD3FC).copy(alpha = 0.45f),
+                                ComposeColor.White.copy(alpha = 0.22f)
+                            )
+                        ),
+                        shape = RoundedCornerShape(50)
+                    )
             )
-            GlassTabPillButton(
-                label = labLabel,
-                selected = activeTab == AppTab.IMAGE_LAB,
-                darkSurface = darkSurface,
-                onClick = { onSelect(AppTab.IMAGE_LAB) },
-                modifier = Modifier.weight(1f)
-            )
+
+            Row(modifier = Modifier.fillMaxWidth()) {
+                GlassTabPillButton(
+                    label = scanLabel,
+                    selected = activeTab == AppTab.DEVICE_SCAN,
+                    onClick = { onSelect(AppTab.DEVICE_SCAN) },
+                    modifier = Modifier.weight(1f)
+                )
+                GlassTabPillButton(
+                    label = cameraLabel,
+                    selected = activeTab == AppTab.CAMERA,
+                    onClick = { onSelect(AppTab.CAMERA) },
+                    modifier = Modifier.weight(1f)
+                )
+                GlassTabPillButton(
+                    label = labLabel,
+                    selected = activeTab == AppTab.IMAGE_LAB,
+                    onClick = { onSelect(AppTab.IMAGE_LAB) },
+                    modifier = Modifier.weight(1f)
+                )
+            }
         }
     }
 }
@@ -332,7 +396,6 @@ private fun FloatingGlassTabBar(
 private fun GlassTabPillButton(
     label: String,
     selected: Boolean,
-    darkSurface: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -340,11 +403,12 @@ private fun GlassTabPillButton(
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
         targetValue = if (pressed) 0.93f else 1f,
-        animationSpec = spring(dampingRatio = 0.65f, stiffness = 420f),
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = 360f),
         label = "tabPressScale"
     )
-    Surface(
+    Box(
         modifier = modifier
+            .height(40.dp)
             .scale(scale)
             .clip(RoundedCornerShape(50))
             .clickable(
@@ -352,40 +416,13 @@ private fun GlassTabPillButton(
                 indication = null,
                 onClick = onClick
             ),
-        shape = RoundedCornerShape(50),
-        color = when {
-            selected && darkSurface -> ComposeColor.White.copy(alpha = 0.26f)
-            selected -> GlassPalette.AccentPrimary
-            pressed && darkSurface -> ComposeColor.White.copy(alpha = 0.14f)
-            pressed -> ComposeColor.Black.copy(alpha = 0.06f)
-            else -> ComposeColor.Transparent
-        },
-        border = if (selected || pressed) {
-            BorderStroke(
-                1.dp,
-                Brush.linearGradient(
-                    listOf(
-                        ComposeColor.White.copy(alpha = 0.72f),
-                        ComposeColor.White.copy(alpha = 0.20f)
-                    )
-                )
-            )
-        } else null
+        contentAlignment = Alignment.Center
     ) {
-        Box(
-            modifier = Modifier.padding(vertical = 10.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = label,
-                color = when {
-                    selected -> ComposeColor.White
-                    darkSurface -> ComposeColor.White.copy(alpha = 0.80f)
-                    else -> GlassPalette.TextSecondary
-                },
-                fontSize = 13.sp,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-            )
-        }
+        Text(
+            text = label,
+            color = if (selected) ComposeColor.White else ComposeColor.White.copy(alpha = 0.72f),
+            fontSize = 13.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+        )
     }
 }
