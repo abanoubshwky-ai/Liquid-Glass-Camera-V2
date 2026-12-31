@@ -29,8 +29,10 @@ jobs:
 
       - name: Restore consistent debug signing key
         run: |
+          base64 -d .github/debug-keystore.b64 > .github/debug.keystore
           mkdir -p "$HOME/.android"
-          base64 -d .github/debug-keystore.b64 > "$HOME/.android/debug.keystore"
+          cp .github/debug.keystore "$HOME/.android/debug.keystore"
+          keytool -list -v -keystore .github/debug.keystore -storepass android -alias androiddebugkey | grep -E "SHA1:|SHA256:" || true
 
       - name: Run unit tests
         run: gradle testDebugUnitTest --stacktrace
