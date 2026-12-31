@@ -206,6 +206,10 @@ class MainActivity : ComponentActivity() {
                                 language = language,
                                 report = report,
                                 deviceTier = plan?.tier ?: DeviceTier.MID_RANGE,
+                                cloudProcessingEnabled = preferences.cloudProcessingEnabled,
+                                onToggleCloudProcessing = { enabled ->
+                                    scope.launch { preferencesStore.setCloudProcessingEnabled(enabled) }
+                                },
                                 lastCapturedUri = lastCapturedUri,
                                 onPhotoCaptured = { uri ->
                                     lastCapturedUri = uri
@@ -227,7 +231,7 @@ class MainActivity : ComponentActivity() {
                             )
                         }
 
-                        val darkSurface = activeTab != AppTab.DEVICE_SCAN
+                        val darkSurface = true
                         val cameraLabel = if (language == AppLanguage.ARABIC) "الكاميرا" else "Camera"
                         CompositionLocalProvider(
                             LocalLayoutDirection provides if (language.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
