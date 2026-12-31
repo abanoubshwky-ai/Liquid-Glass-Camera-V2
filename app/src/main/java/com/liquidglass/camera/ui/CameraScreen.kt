@@ -29,7 +29,13 @@ import androidx.camera.view.PreviewView
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -78,6 +84,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -134,6 +141,8 @@ fun CameraScreen(
     language: AppLanguage,
     report: DeviceCapabilityReport?,
     deviceTier: DeviceTier,
+    cloudProcessingEnabled: Boolean,
+    onToggleCloudProcessing: (Boolean) -> Unit,
     lastCapturedUri: Uri?,
     onPhotoCaptured: (Uri) -> Unit,
     onOpenImageLab: (Uri?) -> Unit
@@ -178,6 +187,7 @@ fun CameraScreen(
     var flashState by remember { mutableStateOf(FlashState.OFF) }
     var macroEnabled by remember { mutableStateOf(false) }
 
+    // Pro mode real adjustments
     var proExposure by remember { mutableFloatStateOf(0f) }
     var proContrast by remember { mutableFloatStateOf(0f) }
     var proSaturation by remember { mutableFloatStateOf(0f) }
@@ -195,6 +205,9 @@ fun CameraScreen(
     var minZoom by remember { mutableFloatStateOf(0.6f) }
     var maxZoom by remember { mutableFloatStateOf(4f) }
     var selectedZoom by remember { mutableFloatStateOf(1f) }
+    var lensSwitching by remember { mutableStateOf(false) }
+    var lensBlurToken by remember { mutableIntStateOf(0) }
+    var dragAccumulator by remember { mutableFloatStateOf(0f) }
     var boundCamera by remember { mutableStateOf<Camera?>(null) }
     var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
     var videoCapture by remember { mutableStateOf<VideoCapture<Recorder>?>(null) }
@@ -210,6 +223,7 @@ fun CameraScreen(
         }
     }
 
+    // Update live corner thumbnail whenever a new photo is captured
     LaunchedEffect(lastCapturedUri) {
         val uri = lastCapturedUri ?: return@LaunchedEffect
         thumbBitmap = withContext(Dispatchers.IO) { loadOrientedBitmap(context, uri, 200) }
@@ -218,6 +232,7 @@ fun CameraScreen(
         thumbPulse = false
     }
 
+    // Recording timer ticker
     LaunchedEffect(activeRecording != null) {
         if (activeRecording == null) {
             recordingSeconds = 0
@@ -229,6 +244,45 @@ fun CameraScreen(
         }
     }
 
+    // Trigger brief silky blur transition when switching lenses or front/rear
+    LaunchedEffect(lensBlurToken) {
+        if (lensBlurToken == 0) return@LaunchedEffect
+        lensSwitching = true
+        delay(260)
+        lensSwitching = false
+    }
+
+    val lensBlurRadius by animateDpAsState(
+        targetValue = if (lensSwitching) 18.dp else 0.dp,
+        animationSpec = tween(durationMillis = if (lensSwitching) 110 else 220, easing = FastOutSlowInEasing),
+        label = "lensBlurRadius"
+    )
+    val lensScalePulse by animateFloatAsState(
+        targetValue = if (lensSwitching) 1.045f else 1f,
+        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+        label = "lensScalePulse"
+    )
+
+    // Smoothly apply front wide (0.8x = full widest sensor FOV) vs standard (1x)
+    fun applyZoomSelection(targetPreset: Float, triggerBlur: Boolean = true) {
+        selectedZoom = targetPreset
+        val camera = boundCamera ?: return
+        val hardwareRatio = if (activeFacing == CameraFacing.FRONT) {
+            if (minZoom < 0.96f) {
+                targetPreset.coerceIn(minZoom, maxZoom)
+            } else {
+                // On devices whose front camera reports minZoom=1.0f, map 0.8x to full wide FOV (1.0f)
+                // and 1x to a natural portrait framing (~1.25f) so 0.8x visibly widens the view.
+                if (targetPreset <= 0.85f) minZoom else (minZoom * 1.25f).coerceAtMost(maxZoom)
+            }
+        } else {
+            targetPreset.coerceIn(minZoom, maxZoom)
+        }
+        camera.cameraControl.setZoomRatio(hardwareRatio)
+        if (triggerBlur) lensBlurToken += 1
+    }
+
+    // Update rear camera hardware flashMode instantly without full rebind
     LaunchedEffect(flashState, activeFacing) {
         val cap = imageCapture ?: return@LaunchedEffect
         if (activeFacing == CameraFacing.BACK) {
@@ -242,6 +296,7 @@ fun CameraScreen(
         }
     }
 
+    // Update hardware exposure compensation when Night or Pro mode changes
     LaunchedEffect(boundCamera, selectedMode, proExposure) {
         val camera = boundCamera ?: return@LaunchedEffect
         val expState = camera.cameraInfo.exposureState
@@ -255,6 +310,7 @@ fun CameraScreen(
         camera.cameraControl.setExposureCompensationIndex(targetIndex)
     }
 
+    // Show the wide oval front screen flash while Flash is ON on the Front camera
     val showFrontOvalScreenFlash =
         activeFacing == CameraFacing.FRONT && (flashState == FlashState.ON || screenFlashActive)
 
@@ -262,10 +318,17 @@ fun CameraScreen(
         if (activeFacing == CameraFacing.FRONT) {
             listOf(0.8f, 1f)
         } else {
-            listOf(0.6f, 1f, 2f, 3f, 4f)
+            val base = mutableListOf(0.6f, 1f, 2f, 3f, 4f)
+            base.filter { preset ->
+                when (preset) {
+                    0.6f -> minZoom <= 0.85f || true
+                    else -> preset <= maxZoom || preset <= 4f
+                }
+            }.distinct()
         }
     }
 
+    // Bind CameraX whenever permission, facing, or Video vs Photo mode changes
     LaunchedEffect(hasCameraPermission, activeFacing, selectedMode == ShootingMode.VIDEO) {
         if (!hasCameraPermission) return@LaunchedEffect
         val providerFuture = ProcessCameraProvider.getInstance(context)
@@ -340,11 +403,64 @@ fun CameraScreen(
 
     CompositionLocalProvider(LocalLayoutDirection provides layoutDirection) {
         Box(modifier = Modifier.fillMaxSize().background(Color(0xFF0A111D))) {
+            // Full-bleed live camera viewfinder
             if (hasCameraPermission) {
-                AndroidView(
-                    factory = { previewView },
-                    modifier = Modifier.fillMaxSize()
-                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .scale(lensScalePulse)
+                        .then(
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                Modifier.blur(lensBlurRadius)
+                            } else Modifier
+                        )
+                        .pointerInput(boundCamera, minZoom, maxZoom, activeFacing) {
+                            detectTransformGestures { _, _, zoomChange, _ ->
+                                if (abs(zoomChange - 1f) > 0.005f) {
+                                    val maxCap = maxZoom.coerceAtMost(8f).coerceAtLeast(4f)
+                                    val next = (selectedZoom * zoomChange).coerceIn(
+                                        if (activeFacing == CameraFacing.FRONT) 0.8f else minZoom.coerceAtMost(0.6f),
+                                        maxCap
+                                    )
+                                    applyZoomSelection(next, triggerBlur = false)
+                                }
+                            }
+                        }
+                        .pointerInput(selectedMode, isArabic) {
+                            detectHorizontalDragGestures(
+                                onDragStart = { dragAccumulator = 0f },
+                                onDragEnd = {
+                                    val threshold = 90f
+                                    val modes = ShootingMode.entries
+                                    val idx = modes.indexOf(selectedMode)
+                                    val stepDir = if (isArabic) -1 else 1
+                                    if (dragAccumulator > threshold) {
+                                        val nextIdx = (idx - stepDir).coerceIn(0, modes.lastIndex)
+                                        selectedMode = modes[nextIdx]
+                                    } else if (dragAccumulator < -threshold) {
+                                        val nextIdx = (idx + stepDir).coerceIn(0, modes.lastIndex)
+                                        selectedMode = modes[nextIdx]
+                                    }
+                                    dragAccumulator = 0f
+                                }
+                            ) { _, dragAmount ->
+                                dragAccumulator += dragAmount
+                            }
+                        }
+                ) {
+                    AndroidView(
+                        factory = { previewView },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    // Subtle frosted veil fallback during lens switch on Android < 12
+                    if (lensSwitching && Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.White.copy(alpha = 0.22f))
+                        )
+                    }
+                }
             } else {
                 Box(
                     modifier = Modifier.fillMaxSize(),
@@ -365,6 +481,7 @@ fun CameraScreen(
                 RuleOfThirdsGridOverlay()
             }
 
+            // Wide oval white screen flash overlay for Front Camera
             if (showFrontOvalScreenFlash) {
                 FrontOvalScreenFlashOverlay(
                     isCapturing = screenFlashActive,
@@ -372,6 +489,7 @@ fun CameraScreen(
                 )
             }
 
+            // Floating translucent Liquid Glass UI controls over live camera
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -379,9 +497,12 @@ fun CameraScreen(
                     .padding(bottom = 84.dp),
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
+                // Top refractive glass toolbar
                 CameraGlassTopBar(
                     isArabic = isArabic,
                     deviceTier = deviceTier,
+                    cloudProcessingEnabled = cloudProcessingEnabled,
+                    onToggleCloudProcessing = { onToggleCloudProcessing(!cloudProcessingEnabled) },
                     flashState = flashState,
                     activeFacing = activeFacing,
                     showGrid = showGrid,
@@ -397,6 +518,7 @@ fun CameraScreen(
                     onToggleGrid = { showGrid = !showGrid }
                 )
 
+                // Error toast pill (only if something goes wrong)
                 if (errorMessage != null) {
                     Box(
                         modifier = Modifier
@@ -422,6 +544,7 @@ fun CameraScreen(
                     Spacer(modifier = Modifier.weight(1f))
                 }
 
+                // Pro Mode collapsible glass slider panel
                 AnimatedVisibility(
                     visible = selectedMode == ShootingMode.PRO && hasCameraPermission,
                     enter = fadeIn() + slideInVertically { it / 3 },
@@ -451,6 +574,7 @@ fun CameraScreen(
 
                 Spacer(modifier = Modifier.height(10.dp))
 
+                // Lens & Zoom refractive glass pill + Macro toggle on rear camera
                 if (hasCameraPermission) {
                     Row(
                         modifier = Modifier
@@ -464,9 +588,7 @@ fun CameraScreen(
                             selectedZoom = selectedZoom,
                             onSelect = { zoom ->
                                 macroEnabled = false
-                                selectedZoom = zoom
-                                val clamped = zoom.coerceIn(minZoom, maxZoom)
-                                boundCamera?.cameraControl?.setZoomRatio(clamped)
+                                applyZoomSelection(zoom, triggerBlur = true)
                             }
                         )
                         if (activeFacing == CameraFacing.BACK) {
@@ -477,8 +599,7 @@ fun CameraScreen(
                                 onClick = {
                                     macroEnabled = !macroEnabled
                                     val target = if (macroEnabled) minZoom.coerceAtLeast(0.6f) else 1f
-                                    selectedZoom = target
-                                    boundCamera?.cameraControl?.setZoomRatio(target.coerceIn(minZoom, maxZoom))
+                                    applyZoomSelection(target, triggerBlur = true)
                                 }
                             )
                         }
@@ -487,6 +608,7 @@ fun CameraScreen(
 
                 Spacer(modifier = Modifier.height(10.dp))
 
+                // Shooting modes with smooth sliding translucent glass oval indicator
                 ShootingModesGlassBar(
                     selectedMode = selectedMode,
                     isArabic = isArabic,
@@ -495,6 +617,7 @@ fun CameraScreen(
 
                 Spacer(modifier = Modifier.height(12.dp))
 
+                // Shutter controls row with live last-photo thumbnail (NO popup!)
                 ShutterGlassControlsRow(
                     isArabic = isArabic,
                     isVideoMode = selectedMode == ShootingMode.VIDEO,
@@ -511,6 +634,7 @@ fun CameraScreen(
                             CameraFacing.BACK
                         }
                         macroEnabled = false
+                        lensBlurToken += 1
                     },
                     onCapture = {
                         errorMessage = null
@@ -554,6 +678,7 @@ fun CameraScreen(
                             return@ShutterGlassControlsRow
                         }
 
+                        // Photo capture (silent save to gallery — NO popup dialog!)
                         val capture = imageCapture ?: return@ShutterGlassControlsRow
                         isCapturing = true
                         val useScreenFlash = activeFacing == CameraFacing.FRONT && flashState == FlashState.ON
@@ -588,6 +713,7 @@ fun CameraScreen(
                                             return
                                         }
 
+                                        // Apply mode-specific real processing silently on background thread
                                         scope.launch {
                                             withContext(Dispatchers.IO) {
                                                 val modeAdj = when (selectedMode) {
@@ -667,12 +793,14 @@ private fun FrontOvalScreenFlashOverlay(
             addOval(ovalRect)
         }
 
+        // Fill everything OUTSIDE the wide oval with glowing white screen light
         clipPath(cutout, clipOp = ClipOp.Difference) {
             drawRect(
                 color = Color.White.copy(alpha = if (isCapturing) 1f else 0.90f)
             )
         }
 
+        // Subtle glowing glass rim around the oval viewfinder window
         drawOval(
             brush = Brush.linearGradient(
                 listOf(
@@ -692,6 +820,8 @@ private fun FrontOvalScreenFlashOverlay(
 private fun CameraGlassTopBar(
     isArabic: Boolean,
     deviceTier: DeviceTier,
+    cloudProcessingEnabled: Boolean,
+    onToggleCloudProcessing: () -> Unit,
     flashState: FlashState,
     activeFacing: CameraFacing,
     showGrid: Boolean,
@@ -735,29 +865,15 @@ private fun CameraGlassTopBar(
                 }
             }
         } else {
-            Surface(
-                shape = RoundedCornerShape(50),
-                color = Color.White.copy(alpha = 0.14f),
-                border = BorderStroke(
-                    1.dp,
-                    Brush.linearGradient(
-                        listOf(Color.White.copy(alpha = 0.62f), Color.White.copy(alpha = 0.16f))
-                    )
-                )
-            ) {
-                Text(
-                    text = when (deviceTier) {
-                        DeviceTier.FLAGSHIP -> if (isArabic) "فائق" else "Flagship"
-                        DeviceTier.UPPER_MID -> if (isArabic) "متقدم" else "Enhanced"
-                        DeviceTier.MID_RANGE -> if (isArabic) "متوازن" else "Balanced"
-                        DeviceTier.ECONOMY -> if (isArabic) "خفيف" else "Lite"
-                    },
-                    color = Color.White,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-                )
-            }
+            GlassOvalPillButton(
+                label = if (cloudProcessingEnabled) {
+                    if (isArabic) "سحابي" else "Cloud"
+                } else {
+                    if (isArabic) "محلي" else "Local"
+                },
+                active = cloudProcessingEnabled,
+                onClick = onToggleCloudProcessing
+            )
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -839,54 +955,54 @@ private fun LensGlassZoomPill(
     selectedZoom: Float,
     onSelect: (Float) -> Unit
 ) {
-    Surface(
-        shape = RoundedCornerShape(50),
-        color = Color.White.copy(alpha = 0.14f),
-        border = BorderStroke(
-            1.2.dp,
-            Brush.linearGradient(
-                listOf(
-                    Color.White.copy(alpha = 0.65f),
-                    Color.White.copy(alpha = 0.16f),
-                    Color(0xFF38BDF8).copy(alpha = 0.35f)
-                )
-            )
-        )
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
-            modifier = Modifier.padding(4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            presets.forEach { zoom ->
-                val selected = abs(selectedZoom - zoom) < 0.08f
-                val interaction = remember { MutableInteractionSource() }
-                val pressed by interaction.collectIsPressedAsState()
-                val scale by animateFloatAsState(
-                    targetValue = if (pressed) 0.88f else 1f,
-                    animationSpec = spring(dampingRatio = 0.6f),
-                    label = "zoomScale"
-                )
-                Box(
-                    modifier = Modifier
-                        .size(if (selected) 38.dp else 34.dp)
-                        .scale(scale)
-                        .clip(CircleShape)
-                        .background(
-                            if (selected) Color.White.copy(alpha = 0.90f)
-                            else if (pressed) Color.White.copy(alpha = 0.24f)
-                            else Color.Transparent
+        presets.forEach { zoom ->
+            val selected = abs(selectedZoom - zoom) < 0.08f
+            val interaction = remember { MutableInteractionSource() }
+            val pressed by interaction.collectIsPressedAsState()
+            val scale by animateFloatAsState(
+                targetValue = when {
+                    pressed -> 0.86f
+                    selected -> 1.08f
+                    else -> 1f
+                },
+                animationSpec = spring(dampingRatio = 0.56f, stiffness = 420f),
+                label = "zoomCircleScale"
+            )
+            Surface(
+                modifier = Modifier
+                    .size(if (selected) 40.dp else 36.dp)
+                    .scale(scale)
+                    .clip(CircleShape)
+                    .clickable(
+                        interactionSource = interaction,
+                        indication = null
+                    ) { onSelect(zoom) },
+                shape = CircleShape,
+                color = when {
+                    selected -> Color.White.copy(alpha = 0.30f)
+                    pressed -> Color.White.copy(alpha = 0.24f)
+                    else -> Color.White.copy(alpha = 0.12f)
+                },
+                border = BorderStroke(
+                    width = if (selected || pressed) 1.5.dp else 1.dp,
+                    brush = Brush.linearGradient(
+                        listOf(
+                            Color.White.copy(alpha = if (selected || pressed) 0.90f else 0.58f),
+                            Color(0xFF38BDF8).copy(alpha = if (selected) 0.65f else 0.20f),
+                            Color.White.copy(alpha = 0.22f)
                         )
-                        .clickable(
-                            interactionSource = interaction,
-                            indication = null
-                        ) { onSelect(zoom) },
-                    contentAlignment = Alignment.Center
-                ) {
+                    )
+                )
+            ) {
+                Box(contentAlignment = Alignment.Center) {
                     Text(
                         text = formatZoomLabel(zoom),
-                        color = if (selected) Color(0xFF0F172A) else Color.White,
-                        fontSize = if (selected) 11.sp else 10.sp,
+                        color = Color.White,
+                        fontSize = if (selected) 11.5.sp else 10.sp,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                     )
                 }
@@ -903,81 +1019,116 @@ private fun ShootingModesGlassBar(
 ) {
     val modes = ShootingMode.entries
     val selectedIndex = modes.indexOf(selectedMode).coerceAtLeast(0)
+    var bubbleVisible by remember { mutableStateOf(false) }
 
-    Surface(
+    LaunchedEffect(selectedMode) {
+        bubbleVisible = true
+        delay(650)
+        bubbleVisible = false
+    }
+
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp),
-        shape = RoundedCornerShape(50),
-        color = Color.White.copy(alpha = 0.14f),
-        border = BorderStroke(
-            1.2.dp,
-            Brush.linearGradient(
-                listOf(
-                    Color.White.copy(alpha = 0.65f),
-                    Color.White.copy(alpha = 0.18f),
-                    Color(0xFFE11D48).copy(alpha = 0.30f)
-                )
-            )
-        )
+            .padding(horizontal = 16.dp)
+            .pointerInput(selectedMode, isArabic) {
+                var barDrag = 0f
+                detectHorizontalDragGestures(
+                    onDragStart = { barDrag = 0f },
+                    onDragEnd = {
+                        val all = ShootingMode.entries
+                        val idx = all.indexOf(selectedMode)
+                        val dir = if (isArabic) -1 else 1
+                        if (barDrag > 60f) {
+                            onSelectMode(all[(idx - dir).coerceIn(0, all.lastIndex)])
+                        } else if (barDrag < -60f) {
+                            onSelectMode(all[(idx + dir).coerceIn(0, all.lastIndex)])
+                        }
+                        barDrag = 0f
+                    }
+                ) { _, dragAmount -> barDrag += dragAmount }
+            }
+            .padding(vertical = 4.dp)
     ) {
-        BoxWithConstraints(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(4.dp)
-        ) {
-            val itemWidth = maxWidth / modes.size
-            val indicatorOffset by animateDpAsState(
-                targetValue = itemWidth * selectedIndex,
-                animationSpec = spring(dampingRatio = 0.76f, stiffness = 360f),
-                label = "modeOvalOffset"
-            )
+        val itemWidth = maxWidth / modes.size
+        val indicatorOffset by animateDpAsState(
+            targetValue = itemWidth * selectedIndex,
+            animationSpec = spring(dampingRatio = 0.56f, stiffness = 320f),
+            label = "modeDropletOffset"
+        )
+        val bubbleScale by animateFloatAsState(
+            targetValue = if (bubbleVisible) 1.06f else 0.72f,
+            animationSpec = spring(dampingRatio = 0.48f, stiffness = 340f),
+            label = "modeDropletScale"
+        )
+        val bubbleAlpha by animateFloatAsState(
+            targetValue = if (bubbleVisible) 1f else 0f,
+            animationSpec = tween(durationMillis = if (bubbleVisible) 180 else 420, easing = FastOutSlowInEasing),
+            label = "modeDropletAlpha"
+        )
 
+        if (bubbleAlpha > 0.01f) {
             Box(
                 modifier = Modifier
                     .offset(x = indicatorOffset)
                     .width(itemWidth)
-                    .height(34.dp)
+                    .height(36.dp)
+                    .scale(bubbleScale)
                     .clip(RoundedCornerShape(50))
-                    .background(Color.White.copy(alpha = 0.24f))
+                    .background(Color.White.copy(alpha = 0.24f * bubbleAlpha))
                     .border(
-                        width = 1.2.dp,
+                        width = 1.4.dp,
                         brush = Brush.linearGradient(
                             listOf(
-                                Color.White.copy(alpha = 0.88f),
-                                Color(0xFF38BDF8).copy(alpha = 0.55f),
-                                Color.White.copy(alpha = 0.25f)
+                                Color.White.copy(alpha = 0.92f * bubbleAlpha),
+                                Color(0xFF7DD3FC).copy(alpha = 0.65f * bubbleAlpha),
+                                Color.White.copy(alpha = 0.28f * bubbleAlpha)
                             )
                         ),
                         shape = RoundedCornerShape(50)
                     )
             )
+        }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                modes.forEach { mode ->
-                    val selected = mode == selectedMode
-                    Box(
-                        modifier = Modifier
-                            .width(itemWidth)
-                            .height(34.dp)
-                            .clip(RoundedCornerShape(50))
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null
-                            ) { onSelectMode(mode) },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = if (isArabic) mode.labelAr else mode.labelEn,
-                            color = if (selected) Color.White else Color.White.copy(alpha = 0.72f),
-                            fontSize = 11.5.sp,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            maxLines = 1
-                        )
-                    }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            modes.forEach { mode ->
+                val selected = mode == selectedMode
+                val interaction = remember { MutableInteractionSource() }
+                val pressed by interaction.collectIsPressedAsState()
+                val textScale by animateFloatAsState(
+                    targetValue = when {
+                        pressed -> 0.90f
+                        selected -> 1.06f
+                        else -> 1f
+                    },
+                    animationSpec = spring(dampingRatio = 0.60f),
+                    label = "modeTextScale"
+                )
+                Box(
+                    modifier = Modifier
+                        .width(itemWidth)
+                        .height(36.dp)
+                        .scale(textScale)
+                        .clip(RoundedCornerShape(50))
+                        .clickable(
+                            interactionSource = interaction,
+                            indication = null
+                        ) {
+                            bubbleVisible = true
+                            onSelectMode(mode)
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (isArabic) mode.labelAr else mode.labelEn,
+                        color = if (selected) Color.White else Color.White.copy(alpha = 0.65f),
+                        fontSize = if (selected) 12.5.sp else 11.5.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1
+                    )
                 }
             }
         }
@@ -1115,6 +1266,7 @@ private fun ShutterGlassControlsRow(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
+        // Last-photo live thumbnail (opens Smart Photo Lab when user taps)
         val labInteraction = remember { MutableInteractionSource() }
         val labPressed by labInteraction.collectIsPressedAsState()
         Surface(
@@ -1155,6 +1307,7 @@ private fun ShutterGlassControlsRow(
             }
         }
 
+        // Liquid glass / brushed silver / crimson shutter button
         Box(
             modifier = Modifier
                 .size(82.dp)
@@ -1191,23 +1344,14 @@ private fun ShutterGlassControlsRow(
                             if (isVideoMode) {
                                 Brush.linearGradient(listOf(Color(0xFFEF4444), Color(0xFFBE123C)))
                             } else {
-                                Brush.linearGradient(listOf(Color.White.copy(alpha = 0.94f), Color(0xFFE2E8F0)))
+                                Brush.linearGradient(listOf(Color.White, Color.White))
                             }
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (!isVideoMode) {
-                        Box(
-                            modifier = Modifier
-                                .size(16.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFFE11D48).copy(alpha = if (enabled) 0.94f else 0.4f))
                         )
-                    }
-                }
+                )
             }
         }
 
+        // Flip camera button with glass oval press feedback
         val flipInteraction = remember { MutableInteractionSource() }
         val flipPressed by flipInteraction.collectIsPressedAsState()
         val flipScale by animateFloatAsState(
@@ -1270,7 +1414,7 @@ private fun CameraPermissionCard(
             )
             Text(
                 text = if (isArabic) {
-                    "اسمح للتطبيق بالوصول للكاميرا والميكروفون عشان تشتغل كل أوضاع الصور والفيديو."
+                    "يرجى منح إذن الوصول إلى الكاميرا والميكروفون لتفعيل جميع أوضاع الصور والفيديو."
                 } else {
                     "Allow camera and microphone access to enable all photo and video modes."
                 },
