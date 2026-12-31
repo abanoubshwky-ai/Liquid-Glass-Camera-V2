@@ -1,19 +1,14 @@
 package com.liquidglass.camera.ui
 
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -34,6 +29,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
@@ -41,9 +38,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -57,6 +53,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.liquidglass.camera.ui.i18n.AppLanguage
+import kotlinx.coroutines.launch
 
 private data class OnboardingPage(
     val badgeAr: String,
@@ -76,18 +73,18 @@ private val ONBOARDING_PAGES = listOf(
         badgeEn = "Liquid Glass UI",
         titleAr = "كاميرا بتجربة عدسة حقيقية",
         titleEn = "A Lens-Inspired Glass Experience",
-        descAr = "أشرطة شفافة تكسر الضوء زي العدسة، وحركة زجاجية ناعمة حوالين كل زر ووضع تصوير.",
+        descAr = "أشرطة شفافة تحاكي انكسار الضوء في العدسة، وحركة زجاجية انسيابية حول كل زر ووضع تصوير.",
         descEn = "Translucent refractive glass bars and smooth oval glass highlights that respond to every touch.",
         accentA = Color(0xFF38BDF8),
         accentB = Color(0xFFE11D48),
         symbol = "◎"
     ),
     OnboardingPage(
-        badgeAr = "أوضاع حقيقية متكاملة",
+        badgeAr = "أوضاع متكاملة",
         badgeEn = "All Real Modes",
         titleAr = "ليلي، احترافي، بورتريه وفيديو",
         titleEn = "Night, Pro, Portrait & Video",
-        descAr = "تحكم كامل في الإضاءة والألوان والتباين والحدة وتقليل التشويش، مع فلاش شاشة بيضاوي للأمامية وزوم واسع لكل العدسات.",
+        descAr = "تحكّم كامل في الإضاءة والألوان والتباين والحدة وتقليل التشويش، مع فلاش شاشة بيضاوي للكاميرا الأمامية وتحكّم مرن في التكبير والعدسات.",
         descEn = "Full exposure, color, contrast, sharpness & denoise tools, oval front screen flash, and wide lens zoom control.",
         accentA = Color(0xFFA78BFA),
         accentB = Color(0xFF22D3EE),
@@ -96,9 +93,9 @@ private val ONBOARDING_PAGES = listOf(
     OnboardingPage(
         badgeAr = "مختبر صور ذكي",
         badgeEn = "Smart Photo Lab",
-        titleAr = "يقيّم صورتك ويقترح التحسين",
+        titleAr = "يقيّم الصورة ويقترح التحسينات",
         titleEn = "Know What Your Photo Needs",
-        descAr = "المختبر بيفحص الإضاءة والتشويش والوضوح والألوان؛ لو الصورة ممتازة بيقولك مش محتاجة تعديل، ولو فيها مشكلة بيوضحها لك.",
+        descAr = "يفحص المختبر الإضاءة والتشويش والوضوح والألوان؛ فإن كانت الصورة متوازنة أخبرك بذلك، وإن احتاجت إلى تحسين أوضح لك مواضع التعديل.",
         descEn = "Analyzes lighting, noise, sharpness, and color—telling you if a shot is already clean or needs targeted tuning.",
         accentA = Color(0xFF34D399),
         accentB = Color(0xFF38BDF8),
@@ -113,8 +110,9 @@ fun OnboardingScreen(
 ) {
     val isArabic = language == AppLanguage.ARABIC
     val layoutDirection = if (language.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
-    var currentPage by remember { mutableIntStateOf(0) }
-    val page = ONBOARDING_PAGES[currentPage]
+    val pagerState = rememberPagerState(pageCount = { ONBOARDING_PAGES.size })
+    val scope = rememberCoroutineScope()
+    val page = ONBOARDING_PAGES[pagerState.currentPage]
 
     val infiniteTransition = rememberInfiniteTransition(label = "onboardingGlass")
     val orbScale by infiniteTransition.animateFloat(
@@ -150,7 +148,6 @@ fun OnboardingScreen(
                     )
                 )
         ) {
-            // Ambient glowing orbs behind the glass
             Box(
                 modifier = Modifier
                     .size(280.dp)
@@ -191,14 +188,17 @@ fun OnboardingScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
-                // Skip bar
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.End
                 ) {
                     val skipInteraction = remember { MutableInteractionSource() }
                     val skipPressed by skipInteraction.collectIsPressedAsState()
-                    val skipScale by animateFloatAsStateOrDefault(skipPressed)
+                    val skipScale by animateFloatAsState(
+                        targetValue = if (skipPressed) 0.93f else 1f,
+                        animationSpec = spring(dampingRatio = 0.65f, stiffness = 420f),
+                        label = "skipScale"
+                    )
                     Surface(
                         modifier = Modifier
                             .scale(skipScale)
@@ -221,7 +221,7 @@ fun OnboardingScreen(
                         )
                     ) {
                         Text(
-                            text = if (isArabic) "تخطي" else "Skip",
+                            text = if (isArabic) "تخطٍ" else "Skip",
                             color = Color.White.copy(alpha = 0.88f),
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Medium,
@@ -230,21 +230,18 @@ fun OnboardingScreen(
                     }
                 }
 
-                // Animated Glass Lens Hero + Text
-                AnimatedContent(
-                    targetState = page,
-                    transitionSpec = {
-                        (fadeIn(tween(350)) + slideInHorizontally(tween(350)) { it / 5 }) togetherWith
-                            (fadeOut(tween(250)) + slideOutHorizontally(tween(250)) { -it / 5 })
-                    },
-                    label = "pageTransition"
-                ) { activePage ->
+                HorizontalPager(
+                    state = pagerState,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                ) { index ->
+                    val activePage = ONBOARDING_PAGES[index]
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(20.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        verticalArrangement = Arrangement.Center,
+                        modifier = Modifier.fillMaxSize()
                     ) {
-                        // Refractive liquid glass lens orb
                         Box(
                             modifier = Modifier
                                 .size(190.dp)
@@ -302,6 +299,8 @@ fun OnboardingScreen(
                             }
                         }
 
+                        Spacer(modifier = Modifier.height(22.dp))
+
                         Surface(
                             shape = RoundedCornerShape(50),
                             color = Color.White.copy(alpha = 0.12f),
@@ -316,6 +315,8 @@ fun OnboardingScreen(
                             )
                         }
 
+                        Spacer(modifier = Modifier.height(16.dp))
+
                         Text(
                             text = if (isArabic) activePage.titleAr else activePage.titleEn,
                             color = Color.White,
@@ -323,6 +324,8 @@ fun OnboardingScreen(
                             fontWeight = FontWeight.Bold,
                             textAlign = TextAlign.Center
                         )
+
+                        Spacer(modifier = Modifier.height(12.dp))
 
                         Text(
                             text = if (isArabic) activePage.descAr else activePage.descEn,
@@ -335,7 +338,6 @@ fun OnboardingScreen(
                     }
                 }
 
-                // Bottom dots + primary glass button
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(18.dp),
@@ -346,7 +348,7 @@ fun OnboardingScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         ONBOARDING_PAGES.indices.forEach { idx ->
-                            val selected = idx == currentPage
+                            val selected = idx == pagerState.currentPage
                             val width by animateDpAsState(
                                 targetValue = if (selected) 28.dp else 8.dp,
                                 animationSpec = spring(dampingRatio = 0.72f),
@@ -366,8 +368,12 @@ fun OnboardingScreen(
 
                     val nextInteraction = remember { MutableInteractionSource() }
                     val nextPressed by nextInteraction.collectIsPressedAsState()
-                    val nextScale by animateFloatAsStateOrDefault(nextPressed)
-                    val isLast = currentPage == ONBOARDING_PAGES.lastIndex
+                    val nextScale by animateFloatAsState(
+                        targetValue = if (nextPressed) 0.93f else 1f,
+                        animationSpec = spring(dampingRatio = 0.65f, stiffness = 420f),
+                        label = "nextScale"
+                    )
+                    val isLast = pagerState.currentPage == ONBOARDING_PAGES.lastIndex
 
                     Surface(
                         modifier = Modifier
@@ -378,7 +384,13 @@ fun OnboardingScreen(
                                 interactionSource = nextInteraction,
                                 indication = null
                             ) {
-                                if (isLast) onFinish() else currentPage += 1
+                                if (isLast) {
+                                    onFinish()
+                                } else {
+                                    scope.launch {
+                                        pagerState.animateScrollToPage(pagerState.currentPage + 1)
+                                    }
+                                }
                             },
                         shape = RoundedCornerShape(50),
                         color = if (nextPressed) Color.White.copy(alpha = 0.30f) else Color.White.copy(alpha = 0.18f),
@@ -416,13 +428,4 @@ fun OnboardingScreen(
             }
         }
     }
-}
-
-@Composable
-private fun animateFloatAsStateOrDefault(pressed: Boolean): androidx.compose.runtime.State<Float> {
-    return androidx.compose.animation.core.animateFloatAsState(
-        targetValue = if (pressed) 0.93f else 1f,
-        animationSpec = spring(dampingRatio = 0.65f, stiffness = 420f),
-        label = "glassPressScale"
-    )
 }
