@@ -27,6 +27,11 @@ jobs:
         with:
           gradle-version: "8.8"
 
+      - name: Restore consistent debug signing key
+        run: |
+          mkdir -p "$HOME/.android"
+          base64 -d .github/debug-keystore.b64 > "$HOME/.android/debug.keystore"
+
       - name: Run unit tests
         run: gradle testDebugUnitTest --stacktrace
 
