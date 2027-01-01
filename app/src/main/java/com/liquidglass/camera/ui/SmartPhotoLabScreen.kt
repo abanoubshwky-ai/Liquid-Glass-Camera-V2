@@ -82,6 +82,7 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
@@ -127,6 +128,7 @@ fun SmartPhotoLabScreen(
     var isAnalyzing by remember { mutableStateOf(false) }
     var isSaving by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
+    var autoFixSummary by remember { mutableStateOf<String?>(null) }
     var showOriginal by remember { mutableStateOf(false) }
     var showLabMode by remember { mutableStateOf(false) }
     var galleryUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
@@ -382,10 +384,10 @@ fun SmartPhotoLabScreen(
                             ) {
                                 Text(
                                     text = if (showOriginal) {
-                                        if (isArabic) "الأصلية" else "Original"
-                                    } else {
-                                        if (isArabic) "قبل / بعد" else "Before / After"
-                                    },
+                                            if (isArabic) "الأصلية (اضغط للمعدّلة)" else "Original (tap for Edited)"
+                                        } else {
+                                            if (isArabic) "المعدّلة (اضغط للأصلية)" else "Edited (tap for Original)"
+                                        },
                                     color = Color.White,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.SemiBold,
@@ -443,19 +445,19 @@ fun SmartPhotoLabScreen(
                                         fontSize = 15.sp,
                                         fontWeight = FontWeight.Bold
                                     )
-                                    if (!report.isGreatAsIs) {
-                                        GlassPillButton(
-                                            label = if (isArabic) "تعديل تلقائي" else "Auto Fix",
-                                            accent = Color(0xFF34D399),
-                                            onClick = {
-                                                exposure = report.recommended.exposure
-                                                contrast = report.recommended.contrast
-                                                saturation = report.recommended.saturation
-                                                sharpness = report.recommended.sharpness
-                                                noiseReduction = report.recommended.noiseReduction
-                                            }
-                                        )
-                                    }
+                                    GlassPillButton(
+                                label = if (isArabic) "تحسين تلقائي ذكي" else "Smart Enhance",
+                                accent = Color(0xFF34D399),
+                                onClick = {
+                                    exposure = report.recommended.exposure
+                                    contrast = report.recommended.contrast
+                                    saturation = report.recommended.saturation
+                                    sharpness = report.recommended.sharpness
+                                    noiseReduction = report.recommended.noiseReduction
+                                    showOriginal = false
+                                    autoFixSummary = buildAutoFixSummary(report.recommended, isArabic)
+                                }
+                            )
                                 }
 
                                 Text(
@@ -463,7 +465,16 @@ fun SmartPhotoLabScreen(
                                     color = Color.White.copy(alpha = 0.90f),
                                     fontSize = 13.sp,
                                     lineHeight = 19.sp
-                                )
+                    )
+
+                    autoFixSummary?.let { summary ->
+                        Text(
+                            text = summary,
+                            color = Color(0xFF6EE7B7),
+                            fontSize = 12.sp,
+                            lineHeight = 18.sp
+                        )
+                    }
 
                                 val issues = if (isArabic) report.issuesAr else report.issuesEn
                                 if (issues.isNotEmpty()) {
@@ -890,6 +901,13 @@ private fun analyzePhotoQuality(bitmap: Bitmap): PhotoQualityReport {
     }
 
     val isGreat = issuesAr.isEmpty()
+    if (isGreat) {
+        recExp = 0.08f
+        recCon = 0.16f
+        recSat = 0.18f
+        recSharp = 0.26f
+        recDenoise = 0.12f
+    }
     val summaryAr = if (isGreat) {
         "الصورة ممتازة ونقية بإضاءة متوازنة وألوان طبيعية، ولا تحتاج إلى تعديلات كبيرة. ويمكنك استخدام أدوات التعديل اليدوي متى شئت."
     } else {
@@ -916,102 +934,129 @@ private fun analyzePhotoQuality(bitmap: Bitmap): PhotoQualityReport {
     )
 }
 
+private fun buildAutoFixSummary(adj: PhotoAdjustments, isArabic: Boolean): String {
+    val parts = mutableListOf<String>()
+    fun fmt(v: Float): String {
+        val p = (v * 100).roundToInt()
+        return if (p > 0) "+$p%" else "$p%"
+    }
+    if (abs(adj.exposure) >= 0.03f) parts.add(if (isArabic) "الإضاءة ${fmt(adj.exposure)}" else "Exposure ${fmt(adj.exposure)}")
+    if (abs(adj.contrast) >= 0.03f) parts.add(if (isArabic) "التباين ${fmt(adj.contrast)}" else "Contrast ${fmt(adj.contrast)}")
+    if (abs(adj.saturation) >= 0.03f) parts.add(if (isArabic) "الألوان ${fmt(adj.saturation)}" else "Colors ${fmt(adj.saturation)}")
+    if (adj.sharpness >= 0.03f) parts.add(if (isArabic) "الحدة ${fmt(adj.sharpness)}" else "Clarity ${fmt(adj.sharpness)}")
+    if (adj.noiseReduction >= 0.03f) parts.add(if (isArabic) "تقليل التشويش ${fmt(adj.noiseReduction)}" else "Denoise ${fmt(adj.noiseReduction)}")
+    return if (isArabic) {
+        "تم تطبيق التحسين الذكي: ${parts.joinToString(" • ")}"
+    } else {
+        "Smart Enhance applied: ${parts.joinToString(" • ")}"
+    }
+}
+
 internal fun applyPhotoAdjustments(src: Bitmap, adj: PhotoAdjustments): Bitmap {
-    val working = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
-    val canvas = Canvas(working)
-    val paint = Paint(Paint.FILTER_BITMAP_FLAG)
-
-    val exposureScale = 1f + adj.exposure * 0.45f
-    val contrastScale = 1f + adj.contrast * 0.45f
-    val translate = (-0.5f * contrastScale + 0.5f) * 255f
-
-    val brightnessMatrix = ColorMatrix(
-        floatArrayOf(
-            exposureScale * contrastScale, 0f, 0f, 0f, translate,
-            0f, exposureScale * contrastScale, 0f, 0f, translate,
-            0f, 0f, exposureScale * contrastScale, 0f, translate,
-            0f, 0f, 0f, 1f, 0f
-        )
-    )
-    val satMatrix = ColorMatrix().apply { setSaturation((1f + adj.saturation * 0.7f).coerceIn(0f, 2f)) }
-    satMatrix.postConcat(brightnessMatrix)
-    paint.colorFilter = ColorMatrixColorFilter(satMatrix)
-    canvas.drawBitmap(src, 0f, 0f, paint)
-
-    var result = working
-    if (adj.noiseReduction > 0.05f) {
-        result = applyMildSmoothing(result, adj.noiseReduction)
-    }
-    if (adj.sharpness > 0.05f) {
-        result = applyMildSharpen(result, adj.sharpness)
-    }
-    return result
-}
-
-private fun applyMildSmoothing(src: Bitmap, amount: Float): Bitmap {
     val w = src.width
     val h = src.height
-    val blend = (amount * 0.55f).coerceIn(0f, 0.55f)
-    val inv = 1f - blend
     val pixels = IntArray(w * h)
-    val out = IntArray(w * h)
     src.getPixels(pixels, 0, w, 0, 0, w, h)
-    for (y in 0 until h) {
-        for (x in 0 until w) {
-            val idx = y * w + x
-            if (x == 0 || y == 0 || x == w - 1 || y == h - 1) {
-                out[idx] = pixels[idx]
-                continue
-            }
-            val c = pixels[idx]
-            val n1 = pixels[idx - 1]
-            val n2 = pixels[idx + 1]
-            val n3 = pixels[idx - w]
-            val n4 = pixels[idx + w]
-            val rAvg = (((n1 shr 16) and 0xFF) + ((n2 shr 16) and 0xFF) + ((n3 shr 16) and 0xFF) + ((n4 shr 16) and 0xFF)) / 4
-            val gAvg = (((n1 shr 8) and 0xFF) + ((n2 shr 8) and 0xFF) + ((n3 shr 8) and 0xFF) + ((n4 shr 8) and 0xFF)) / 4
-            val bAvg = ((n1 and 0xFF) + (n2 and 0xFF) + (n3 and 0xFF) + (n4 and 0xFF)) / 4
-            val r = (((c shr 16) and 0xFF) * inv + rAvg * blend).roundToInt().coerceIn(0, 255)
-            val g = (((c shr 8) and 0xFF) * inv + gAvg * blend).roundToInt().coerceIn(0, 255)
-            val b = ((c and 0xFF) * inv + bAvg * blend).roundToInt().coerceIn(0, 255)
-            out[idx] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+
+    val gamma = (1.0 - adj.exposure * 0.42).coerceIn(0.48, 1.65)
+    val contrastAmt = adj.contrast * 0.85f
+    val lut = IntArray(256) { i ->
+        var x = (i / 255.0).pow(gamma).toFloat()
+        if (abs(contrastAmt) > 0.005f) {
+            val s = x * x * (3f - 2f * x)
+            x = (x + (s - x) * contrastAmt).coerceIn(0f, 1f)
         }
+        if (adj.exposure > 0.05f && x > 0.82f) {
+            val t = (x - 0.82f) / 0.18f
+            x = 0.82f + 0.18f * (1f - (1f - t) * (1f - t) * 0.85f)
+        }
+        (x * 255f).roundToInt().coerceIn(0, 255)
     }
-    return Bitmap.createBitmap(out, w, h, Bitmap.Config.ARGB_8888)
+
+    val satBoost = adj.saturation * 0.90f
+    val out = IntArray(w * h)
+    for (i in pixels.indices) {
+        val c = pixels[i]
+        var r = lut[(c shr 16) and 0xFF].toFloat()
+        var g = lut[(c shr 8) and 0xFF].toFloat()
+        var b = lut[c and 0xFF].toFloat()
+        if (abs(satBoost) > 0.005f) {
+            val y = 0.299f * r + 0.587f * g + 0.114f * b
+            val maxC = max(r, max(g, b))
+            val minC = min(r, min(g, b))
+            val currentSat = if (maxC > 1f) (maxC - minC) / maxC else 0f
+            val factor = if (satBoost > 0f) 1f + satBoost * (1f - currentSat * 0.55f) else (1f + satBoost).coerceAtLeast(0f)
+            r = (y + (r - y) * factor).coerceIn(0f, 255f)
+            g = (y + (g - y) * factor).coerceIn(0f, 255f)
+            b = (y + (b - y) * factor).coerceIn(0f, 255f)
+        }
+        out[i] = (0xFF shl 24) or (r.roundToInt() shl 16) or (g.roundToInt() shl 8) or b.roundToInt()
+    }
+
+    var current = out
+    if (adj.noiseReduction > 0.05f) current = applyEdgePreservingDenoise(current, w, h, adj.noiseReduction)
+    if (adj.sharpness > 0.05f) current = applyUnsharpMask(current, w, h, adj.sharpness)
+    return Bitmap.createBitmap(current, w, h, Bitmap.Config.ARGB_8888)
 }
 
-private fun applyMildSharpen(src: Bitmap, amount: Float): Bitmap {
-    val w = src.width
-    val h = src.height
-    val k = (amount * 0.65f).coerceIn(0f, 0.65f)
-    val pixels = IntArray(w * h)
-    val out = IntArray(w * h)
-    src.getPixels(pixels, 0, w, 0, 0, w, h)
+private fun applyEdgePreservingDenoise(pixels: IntArray, w: Int, h: Int, amount: Float): IntArray {
+    val out = IntArray(pixels.size)
+    val strength = amount.coerceIn(0f, 1f)
+    val threshold = 16f + strength * 38f
+    val threshSq = threshold * threshold
+    val offsets = intArrayOf(-2, -1, 1, 2)
     for (y in 0 until h) {
         for (x in 0 until w) {
             val idx = y * w + x
-            if (x == 0 || y == 0 || x == w - 1 || y == h - 1) {
-                out[idx] = pixels[idx]
-                continue
-            }
             val c = pixels[idx]
-            val n1 = pixels[idx - 1]
-            val n2 = pixels[idx + 1]
-            val n3 = pixels[idx - w]
-            val n4 = pixels[idx + w]
             val rC = (c shr 16) and 0xFF
             val gC = (c shr 8) and 0xFF
             val bC = c and 0xFF
-            val rL = 4 * rC - ((n1 shr 16) and 0xFF) - ((n2 shr 16) and 0xFF) - ((n3 shr 16) and 0xFF) - ((n4 shr 16) and 0xFF)
-            val gL = 4 * gC - ((n1 shr 8) and 0xFF) - ((n2 shr 8) and 0xFF) - ((n3 shr 8) and 0xFF) - ((n4 shr 8) and 0xFF)
-            val bL = 4 * bC - (n1 and 0xFF) - (n2 and 0xFF) - (n3 and 0xFF) - (n4 and 0xFF)
-            val r = (rC + k * rL).roundToInt().coerceIn(0, 255)
-            val g = (gC + k * gL).roundToInt().coerceIn(0, 255)
-            val b = (bC + k * bL).roundToInt().coerceIn(0, 255)
+            var rSum = rC * 2f; var gSum = gC * 2f; var bSum = bC * 2f; var wSum = 2f
+            for (d in offsets) {
+                val p1 = pixels[y * w + (x + d).coerceIn(0, w - 1)]
+                val p2 = pixels[(y + d).coerceIn(0, h - 1) * w + x]
+                for (p in intArrayOf(p1, p2)) {
+                    val rN = (p shr 16) and 0xFF; val gN = (p shr 8) and 0xFF; val bN = p and 0xFF
+                    val dr = (rN - rC).toFloat(); val dg = (gN - gC).toFloat(); val db = (bN - bC).toFloat()
+                    val distSq = dr * dr + dg * dg + db * db
+                    if (distSq < threshSq * 2.2f) {
+                        val wt = (1f - distSq / (threshSq * 2.2f)) * (if (abs(d) == 1) 1.0f else 0.55f)
+                        rSum += rN * wt; gSum += gN * wt; bSum += bN * wt; wSum += wt
+                    }
+                }
+            }
+            val mix = (strength * 0.85f).coerceIn(0f, 0.85f)
+            val r = (rC * (1f - mix) + (rSum / wSum) * mix).roundToInt().coerceIn(0, 255)
+            val g = (gC * (1f - mix) + (gSum / wSum) * mix).roundToInt().coerceIn(0, 255)
+            val b = (bC * (1f - mix) + (bSum / wSum) * mix).roundToInt().coerceIn(0, 255)
             out[idx] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
         }
     }
-    return Bitmap.createBitmap(out, w, h, Bitmap.Config.ARGB_8888)
+    return out
+}
+
+private fun applyUnsharpMask(pixels: IntArray, w: Int, h: Int, amount: Float): IntArray {
+    val out = IntArray(pixels.size)
+    val gain = (amount * 1.45f).coerceIn(0f, 1.45f)
+    for (y in 0 until h) {
+        val yUp = (y - 1).coerceAtLeast(0) * w; val yMid = y * w; val yDn = (y + 1).coerceAtMost(h - 1) * w
+        for (x in 0 until w) {
+            val xL = (x - 1).coerceAtLeast(0); val xR = (x + 1).coerceAtMost(w - 1); val idx = yMid + x
+            val c = pixels[idx]
+            val p1 = pixels[yMid + xL]; val p2 = pixels[yMid + xR]; val p3 = pixels[yUp + x]; val p4 = pixels[yDn + x]
+            val p5 = pixels[yUp + xL]; val p6 = pixels[yUp + xR]; val p7 = pixels[yDn + xL]; val p8 = pixels[yDn + xR]
+            val rC = (c shr 16) and 0xFF; val gC = (c shr 8) and 0xFF; val bC = c and 0xFF
+            val rBlur = (4 * rC + 2 * (((p1 shr 16) and 0xFF) + ((p2 shr 16) and 0xFF) + ((p3 shr 16) and 0xFF) + ((p4 shr 16) and 0xFF)) + (((p5 shr 16) and 0xFF) + ((p6 shr 16) and 0xFF) + ((p7 shr 16) and 0xFF) + ((p8 shr 16) and 0xFF))) / 16f
+            val gBlur = (4 * gC + 2 * (((p1 shr 8) and 0xFF) + ((p2 shr 8) and 0xFF) + ((p3 shr 8) and 0xFF) + ((p4 shr 8) and 0xFF)) + (((p5 shr 8) and 0xFF) + ((p6 shr 8) and 0xFF) + ((p7 shr 8) and 0xFF) + ((p8 shr 8) and 0xFF))) / 16f
+            val bBlur = (4 * bC + 2 * ((p1 and 0xFF) + (p2 and 0xFF) + (p3 and 0xFF) + (p4 and 0xFF)) + ((p5 and 0xFF) + (p6 and 0xFF) + (p7 and 0xFF) + (p8 and 0xFF))) / 16f
+            val r = (rC + (rC - rBlur) * gain).roundToInt().coerceIn(0, 255)
+            val g = (gC + (gC - gBlur) * gain).roundToInt().coerceIn(0, 255)
+            val b = (bC + (bC - bBlur) * gain).roundToInt().coerceIn(0, 255)
+            out[idx] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+        }
+    }
+    return out
 }
 
 internal fun saveBitmapToGallery(context: Context, bitmap: Bitmap, prefix: String): Uri? {
