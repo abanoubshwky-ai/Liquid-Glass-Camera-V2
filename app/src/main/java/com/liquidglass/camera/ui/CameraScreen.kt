@@ -3,7 +3,9 @@ package com.liquidglass.camera.ui
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.ContentValues
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.ColorMatrix
@@ -156,6 +158,13 @@ private enum class FlashState {
     ON
 }
 
+private enum class PhotoAspect(val label: String, val ratioW: Float, val ratioH: Float) {
+    R_3_4("3:4", 3f, 4f),
+    R_9_16("9:16", 9f, 16f),
+    R_16_9("16:9", 16f, 9f),
+    R_1_1("1:1", 1f, 1f)
+}
+
 @OptIn(ExperimentalCamera2Interop::class)
 @SuppressLint("MissingPermission")
 @Composable
@@ -206,19 +215,24 @@ fun CameraScreen(
     var selectedMode by remember { mutableStateOf(ShootingMode.PHOTO) }
     var activeFacing by remember { mutableStateOf(CameraFacing.BACK) }
     var showGrid by remember { mutableStateOf(true) }
-    var flashState by remember { mutableStateOf(FlashState.OFF) }
+    var flashState by remember { mutableStateOf(FlashState.AUTO) }
+    var selectedAspect by remember { mutableStateOf(PhotoAspect.R_3_4) }
     var macroEnabled by remember { mutableStateOf(false) }
     var selectedBackCameraId by remember { mutableStateOf<String?>(null) }
     val physicalBackLenses = remember(context) {
         runCatching {
             val mgr = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
             val logicalIds = mgr.cameraIdList.toSet()
+            val parentByPhysicalId = mutableMapOf<String, String>()
             val candidateIds = linkedSetOf<String>()
             candidateIds.addAll(logicalIds)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 logicalIds.forEach { id ->
                     runCatching {
-                        candidateIds.addAll(mgr.getCameraCharacteristics(id).physicalCameraIds)
+                        mgr.getCameraCharacteristics(id).physicalCameraIds.forEach { pid ->
+                            parentByPhysicalId.putIfAbsent(pid, id)
+                            candidateIds.add(pid)
+                        }
                     }
                 }
             }
@@ -230,17 +244,24 @@ fun CameraScreen(
                     if (facing != CameraCharacteristics.LENS_FACING_BACK) return@mapNotNull null
                     val fl = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull() ?: 99f
                     val minFocus = c.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
-                    BackLensInfo(id, fl, minFocus, isLogicalPublic = id in logicalIds)
+                    BackLensInfo(id, fl, minFocus, isLogicalPublic = id in logicalIds, parentLogicalId = parentByPhysicalId[id])
                 }.getOrNull()
             }.sortedBy { it.focalLength }
         }.getOrDefault(emptyList())
     }
-    val ultraWideBackId = remember(physicalBackLenses) {
-        if (physicalBackLenses.size >= 2) physicalBackLenses.firstOrNull { it.isLogicalPublic }?.id else null
+    val ultraWideBackLens = remember(physicalBackLenses) {
+        if (physicalBackLenses.size >= 2) {
+            physicalBackLenses.firstOrNull { it.parentLogicalId != null || it.isLogicalPublic }
+        } else null
     }
-    val macroBackId = remember(physicalBackLenses) {
-        physicalBackLenses.filter { it.isLogicalPublic }.maxByOrNull { it.minFocusDistance }?.takeIf { physicalBackLenses.size >= 2 && it.minFocusDistance > 8f }?.id
+    val macroBackLens = remember(physicalBackLenses) {
+        physicalBackLenses
+            .filter { it.parentLogicalId != null || it.isLogicalPublic }
+            .maxByOrNull { it.minFocusDistance }
+            ?.takeIf { physicalBackLenses.size >= 2 && it.minFocusDistance > 8f }
     }
+    val ultraWideBackId = ultraWideBackLens?.id
+    val macroBackId = macroBackLens?.id
 
     // Pro mode real adjustments
     var proExposure by remember { mutableFloatStateOf(0f) }
@@ -399,7 +420,7 @@ fun CameraScreen(
         if (!expState.isExposureCompensationSupported) return@LaunchedEffect
         val range = expState.exposureCompensationRange
         val targetIndex = when (selectedMode) {
-            ShootingMode.NIGHT -> (range.upper / 5).coerceIn(0, 3).coerceIn(range.lower, range.upper)
+            ShootingMode.NIGHT -> 0
             ShootingMode.PRO -> (proExposure * (range.upper / 2f)).roundToInt().coerceIn(range.lower, range.upper)
             else -> 0
         }
@@ -409,6 +430,28 @@ fun CameraScreen(
     // Show the wide oval front screen flash while Flash is ON on the Front camera
     val showFrontOvalScreenFlash =
         activeFacing == CameraFacing.FRONT && (flashState == FlashState.ON || screenFlashActive)
+
+    DisposableEffect(showFrontOvalScreenFlash) {
+        var c: Context? = context
+        while (c is ContextWrapper) {
+            if (c is Activity) break
+            c = c.baseContext
+        }
+        val window = (c as? Activity)?.window
+        val prevBrightness = window?.attributes?.screenBrightness ?: -1f
+        if (showFrontOvalScreenFlash && window != null) {
+            val lp = window.attributes
+            lp.screenBrightness = 1f
+            window.attributes = lp
+        }
+        onDispose {
+            if (window != null) {
+                val lp = window.attributes
+                lp.screenBrightness = prevBrightness
+                window.attributes = lp
+            }
+        }
+    }
 
     val zoomPresets = remember(activeFacing, minZoom, maxZoom) {
         if (activeFacing == CameraFacing.FRONT) {
@@ -435,6 +478,10 @@ fun CameraScreen(
                     runCatching {
                         Camera2Interop.Extender(previewBuilder)
                             .setCaptureRequestOption(
+                                CaptureRequest.CONTROL_AF_MODE,
+                                CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+                            )
+                            .setCaptureRequestOption(
                                 CaptureRequest.STATISTICS_FACE_DETECT_MODE,
                                 CaptureRequest.STATISTICS_FACE_DETECT_MODE_SIMPLE
                             )
@@ -452,7 +499,7 @@ fun CameraScreen(
                     val preview = previewBuilder.build().also {
                     it.surfaceProvider = previewView.surfaceProvider
                 }
-                val capture = ImageCapture.Builder()
+                val captureBuilder = ImageCapture.Builder()
                     .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
                     .setFlashMode(
                         if (activeFacing == CameraFacing.BACK) {
@@ -463,7 +510,14 @@ fun CameraScreen(
                             }
                         } else ImageCapture.FLASH_MODE_OFF
                     )
-                    .build()
+                runCatching {
+                    Camera2Interop.Extender(captureBuilder)
+                        .setCaptureRequestOption(
+                            CaptureRequest.CONTROL_AF_MODE,
+                            CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+                        )
+                }
+                val capture = captureBuilder.build()
 
                 val selector = if (activeFacing == CameraFacing.FRONT) {
                     CameraSelector.DEFAULT_FRONT_CAMERA
@@ -695,7 +749,12 @@ fun CameraScreen(
                             FlashState.AUTO -> FlashState.OFF
                         }
                     },
-                    onToggleGrid = { showGrid = !showGrid }
+                    onToggleGrid = { showGrid = !showGrid },
+                    selectedAspect = selectedAspect,
+                    onCycleAspect = {
+                        val values = PhotoAspect.values()
+                        selectedAspect = values[(selectedAspect.ordinal + 1) % values.size]
+                    }
                 )
 
                 // Error toast pill (only if something goes wrong)
@@ -917,11 +976,11 @@ fun CameraScreen(
                                             withContext(Dispatchers.IO) {
                                                 val modeAdj = when (selectedMode) {
                                                     ShootingMode.NIGHT -> PhotoAdjustments(
-                                                        exposure = 0.22f,
-                                                        contrast = 0.18f,
-                                                        saturation = 0.16f,
-                                                        sharpness = 0.28f,
-                                                        noiseReduction = 0.62f
+                                                        exposure = 0.34f,
+                                                        contrast = 0.28f,
+                                                        saturation = 0.22f,
+                                                        sharpness = 0.42f,
+                                                        noiseReduction = 0.72f
                                                     )
                                                     ShootingMode.PORTRAIT -> PhotoAdjustments(
                                                         exposure = 0.06f,
@@ -939,12 +998,20 @@ fun CameraScreen(
                                                     )
                                                     else -> PhotoAdjustments()
                                                 }
-                                                if (modeAdj != PhotoAdjustments() || selectedMode == ShootingMode.PORTRAIT) {
+                                                val needsCrop = selectedAspect != PhotoAspect.R_3_4
+                                                if (modeAdj != PhotoAdjustments() || selectedMode == ShootingMode.PORTRAIT || needsCrop) {
                                                     val original = loadOrientedBitmap(context, savedUri, 2048)
                                                     if (original != null) {
-                                                        var processed = applyPhotoAdjustments(original, modeAdj)
+                                                        var processed = if (modeAdj != PhotoAdjustments()) {
+                                                            applyPhotoAdjustments(original, modeAdj)
+                                                        } else {
+                                                            original
+                                                        }
                                                         if (selectedMode == ShootingMode.PORTRAIT) {
                                                             processed = applySoftPortraitBokeh(processed)
+                                                        }
+                                                        if (needsCrop) {
+                                                            processed = cropBitmapToAspect(processed, selectedAspect.ratioW, selectedAspect.ratioH)
                                                         }
                                                         context.contentResolver.openOutputStream(savedUri)?.use { out ->
                                                             processed.compress(Bitmap.CompressFormat.JPEG, 94, out)
@@ -983,8 +1050,8 @@ private fun FrontOvalScreenFlashOverlay(
     modifier: Modifier = Modifier
 ) {
     Canvas(modifier = modifier) {
-        val ovalWidth = size.width * 0.72f
-        val ovalHeight = size.height * 0.56f
+        val ovalWidth = size.width * 0.62f
+        val ovalHeight = size.height * 0.48f
         val left = (size.width - ovalWidth) / 2f
         val top = (size.height - ovalHeight) / 2f - size.height * 0.04f
         val ovalRect = Rect(Offset(left, top), Size(ovalWidth, ovalHeight))
@@ -1030,7 +1097,9 @@ private fun CameraGlassTopBar(
     isRecording: Boolean,
     recordingSeconds: Int,
     onToggleFlash: () -> Unit,
-    onToggleGrid: () -> Unit
+    onToggleGrid: () -> Unit,
+    selectedAspect: PhotoAspect,
+    onCycleAspect: () -> Unit
 ) {
     Row(
         modifier = Modifier
@@ -1092,6 +1161,11 @@ private fun CameraGlassTopBar(
                 label = flashLabel,
                 active = flashState != FlashState.OFF,
                 onClick = onToggleFlash
+            )
+            GlassOvalPillButton(
+                label = selectedAspect.label,
+                active = selectedAspect != PhotoAspect.R_3_4,
+                onClick = onCycleAspect
             )
             GlassOvalPillButton(
                 label = if (isArabic) "شبكة" else "Grid",
@@ -1690,11 +1764,31 @@ private fun CameraPermissionCard(
     }
 }
 
+private fun cropBitmapToAspect(src: Bitmap, ratioW: Float, ratioH: Float): Bitmap {
+    val targetRatio = ratioW / ratioH
+    val srcW = src.width
+    val srcH = src.height
+    if (srcW <= 0 || srcH <= 0) return src
+    val srcRatio = srcW.toFloat() / srcH.toFloat()
+    val (cropW, cropH) = if (srcRatio > targetRatio) {
+        val w = (srcH * targetRatio).toInt().coerceIn(1, srcW)
+        w to srcH
+    } else {
+        val h = (srcW / targetRatio).toInt().coerceIn(1, srcH)
+        srcW to h
+    }
+    if (cropW == srcW && cropH == srcH) return src
+    val x = ((srcW - cropW) / 2).coerceAtLeast(0)
+    val y = ((srcH - cropH) / 2).coerceAtLeast(0)
+    return runCatching { Bitmap.createBitmap(src, x, y, cropW, cropH) }.getOrDefault(src)
+}
+
 private data class BackLensInfo(
     val id: String,
     val focalLength: Float,
     val minFocusDistance: Float,
-    val isLogicalPublic: Boolean
+    val isLogicalPublic: Boolean,
+    val parentLogicalId: String? = null
 )
 
 @Composable
