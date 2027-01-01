@@ -1690,7 +1690,6 @@ private fun CameraPermissionCard(
     }
 }
 
-@Composable
 private data class BackLensInfo(
     val id: String,
     val focalLength: Float,
@@ -1834,6 +1833,7 @@ private fun FaceTrackingOverlay(
     }
 }
 
+@Composable
 private fun RuleOfThirdsGridOverlay() {
     Box(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
