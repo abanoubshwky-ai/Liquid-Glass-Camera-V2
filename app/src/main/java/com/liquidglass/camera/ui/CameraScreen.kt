@@ -700,16 +700,7 @@ fun CameraScreen(
         focusPoint?.let { pt ->
             FocusReticleOverlay(point = pt)
         }
-        if (hasCameraPermission && showZoomArc) {
-            CurvedZoomArcOverlay(
-                zoom = animatedZoom,
-                minZoom = minZoom,
-                maxZoom = maxZoom,
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 232.dp)
-            )
-            }
-
-            // Wide oval white screen flash overlay for Front Camera
+                    // Wide oval white screen flash overlay for Front Camera
             val flashAlpha by animateFloatAsState(
             targetValue = if (showFrontOvalScreenFlash) 1f else 0f,
             animationSpec = tween(280, easing = FastOutSlowInEasing),
@@ -811,7 +802,20 @@ fun CameraScreen(
                     )
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
+                AnimatedVisibility(
+                    visible = hasCameraPermission && showZoomArc,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier.align(Alignment.CenterHorizontally)
+                ) {
+                    CurvedZoomArcOverlay(
+                        zoom = animatedZoom,
+                        minZoom = minZoom,
+                        maxZoom = maxZoom
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(18.dp))
 
                 // Lens & Zoom refractive glass pill + Macro toggle on rear camera
                 if (hasCameraPermission) {
@@ -1050,10 +1054,10 @@ private fun FrontOvalScreenFlashOverlay(
     modifier: Modifier = Modifier
 ) {
     Canvas(modifier = modifier) {
-        val ovalWidth = size.width * 0.62f
-        val ovalHeight = size.height * 0.48f
+        val ovalWidth = size.width * 0.54f
+        val ovalHeight = size.height * 0.39f
         val left = (size.width - ovalWidth) / 2f
-        val top = (size.height - ovalHeight) / 2f - size.height * 0.04f
+        val top = (size.height - ovalHeight) / 2f - size.height * 0.05f
         val ovalRect = Rect(Offset(left, top), Size(ovalWidth, ovalHeight))
 
         val cutout = Path().apply {
@@ -1063,16 +1067,16 @@ private fun FrontOvalScreenFlashOverlay(
         // Fill everything OUTSIDE the wide oval with glowing white screen light
         clipPath(cutout, clipOp = ClipOp.Difference) {
             drawRect(
-                color = Color.White.copy(alpha = (if (isCapturing) 1f else 0.90f) * alpha)
+                color = Color.White.copy(alpha = (if (isCapturing) 1f else 0.96f) * alpha)
             )
         }
 
         // Wide soft white halo around the oval cutout
         drawOval(
-            color = Color.White.copy(alpha = 0.55f * alpha),
+            color = Color.White.copy(alpha = 0.60f * alpha),
             topLeft = Offset(left, top),
             size = Size(ovalWidth, ovalHeight),
-            style = Stroke(width = 24f)
+            style = Stroke(width = 32f)
         )
 
         // Crisp white border around the oval viewfinder window
@@ -1105,7 +1109,7 @@ private fun CameraGlassTopBar(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 10.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = if (isRecording) Arrangement.SpaceBetween else Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (isRecording) {
@@ -1135,16 +1139,6 @@ private fun CameraGlassTopBar(
                     )
                 }
             }
-        } else {
-            GlassOvalPillButton(
-                label = if (cloudProcessingEnabled) {
-                    if (isArabic) "سحابي" else "Cloud"
-                } else {
-                    if (isArabic) "محلي" else "Local"
-                },
-                active = cloudProcessingEnabled,
-                onClick = onToggleCloudProcessing
-            )
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1804,7 +1798,7 @@ private fun CurvedZoomArcOverlay(
         modifier = modifier
             .clip(RoundedCornerShape(24.dp))
             .background(Color.Black.copy(alpha = 0.42f))
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Text(
@@ -1814,7 +1808,7 @@ private fun CurvedZoomArcOverlay(
             fontWeight = FontWeight.SemiBold
         )
         Spacer(modifier = Modifier.height(4.dp))
-        Canvas(modifier = Modifier.width(200.dp).height(44.dp)) {
+        Canvas(modifier = Modifier.width(200.dp).height(38.dp)) {
             val ticks = 29
             val cx = size.width / 2f
             val radius = size.width * 0.9f
