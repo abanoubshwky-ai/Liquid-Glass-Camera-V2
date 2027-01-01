@@ -23,6 +23,9 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import java.util.Date
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -107,6 +110,7 @@ import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
+private enum class LabSubMode { LAB, EDIT }
 
 data class PhotoAdjustments(
     val exposure: Float = 0f,
@@ -153,6 +157,7 @@ fun SmartPhotoLabScreen(
     var autoFixSummary by remember { mutableStateOf<String?>(null) }
     var showOriginal by remember { mutableStateOf(false) }
     var showLabMode by remember { mutableStateOf(false) }
+    var labSubMode by remember { mutableStateOf(LabSubMode.LAB) }
     var galleryUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var showGalleryChrome by remember { mutableStateOf(false) }
     var rotationDegrees by remember { mutableIntStateOf(0) }
@@ -243,8 +248,10 @@ fun SmartPhotoLabScreen(
             val isFavorite = currentUri != null && favoriteUris.contains(currentUri.toString())
             val animRot by animateFloatAsState(targetValue = rotationDegrees.toFloat(), animationSpec = tween(220), label = "galleryRot")
             var currentDateLabel by remember(currentUri) { mutableStateOf("") }
+            var activePageZoomed by remember { mutableStateOf(false) }
             LaunchedEffect(pagerState.currentPage, galleryUris) {
                 rotationDegrees = 0
+                activePageZoomed = false
                 galleryUris.getOrNull(pagerState.currentPage)?.let { current ->
                     if (current != selectedUri) selectedUri = current
                 }
@@ -309,10 +316,15 @@ fun SmartPhotoLabScreen(
                 } else {
                     HorizontalPager(
                         state = pagerState,
+                        userScrollEnabled = !activePageZoomed,
                         modifier = Modifier.fillMaxSize()
                     ) { page ->
                         val pageUri = galleryUris.getOrNull(page)
                         var pageBmp by remember(pageUri) { mutableStateOf<Bitmap?>(null) }
+                        var zoomScale by remember(pageUri, pagerState.currentPage) { mutableFloatStateOf(1f) }
+                        var panX by remember(pageUri, pagerState.currentPage) { mutableFloatStateOf(0f) }
+                        var panY by remember(pageUri, pagerState.currentPage) { mutableFloatStateOf(0f) }
+                        LaunchedEffect(zoomScale, pagerState.currentPage, page) { if (page == pagerState.currentPage) activePageZoomed = zoomScale > 1.05f }
                         LaunchedEffect(pageUri) {
                             if (pageUri != null) {
                                 pageBmp = withContext(Dispatchers.IO) { loadOrientedBitmap(context, pageUri, 1280) }
@@ -330,7 +342,9 @@ fun SmartPhotoLabScreen(
                                     contentScale = ContentScale.Fit,
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .graphicsLayer { rotationZ = animRot }
+                                        .pointerInput(pageUri) { detectTapGestures(onTap = { showGalleryChrome = !showGalleryChrome }, onDoubleTap = { if (zoomScale > 1.2f) { zoomScale = 1f; panX = 0f; panY = 0f } else { zoomScale = 2.6f } }) }
+                                        .pointerInput(pageUri) { detectTransformGestures { _, pan, zoom, _ -> val next = (zoomScale * zoom).coerceIn(1f, 4.5f); zoomScale = next; if (next > 1.02f) { panX = (panX + pan.x).coerceIn(-600f * (next - 1f), 600f * (next - 1f)); panY = (panY + pan.y).coerceIn(-600f * (next - 1f), 600f * (next - 1f)) } else { panX = 0f; panY = 0f } } }
+                                        .graphicsLayer { rotationZ = animRot; scaleX = zoomScale; scaleY = zoomScale; translationX = panX; translationY = panY }
                                 )
                             } else {
                                 CircularProgressIndicator(color = Color.White.copy(alpha = 0.7f))
@@ -390,6 +404,7 @@ fun SmartPhotoLabScreen(
                             tint = Color(0xFF34D399),
                             onClick = {
                                 selectedUri = currentUri
+                                labSubMode = LabSubMode.LAB
                                 showLabMode = true
                             }
                         )
@@ -399,6 +414,7 @@ fun SmartPhotoLabScreen(
                             tint = Color(0xFF38BDF8),
                             onClick = {
                                 selectedUri = currentUri
+                                labSubMode = LabSubMode.EDIT
                                 showLabMode = true
                             }
                         )
@@ -554,11 +570,12 @@ fun SmartPhotoLabScreen(
                         onClick = { showLabMode = false }
                     )
                     GlassPillButton(
-                        label = if (isArabic) "المختبر والتعديل" else "Lab & Edit",
-                        accent = if (showLabMode) Color(0xFF34D399) else Color.White.copy(alpha = 0.35f),
+                        label = if (isArabic) "المختبر" else "Lab",
+                        accent = if (showLabMode && labSubMode == LabSubMode.LAB) Color(0xFF34D399) else Color.White.copy(alpha = 0.35f),
                         modifier = Modifier.weight(1f),
-                        onClick = { showLabMode = true }
+                        onClick = { showLabMode = true ; labSubMode = LabSubMode.LAB}
                     )
+                    GlassPillButton(label = if (isArabic) "تعديل" else "Edit", accent = if (labSubMode == LabSubMode.EDIT) Color(0xFF38BDF8) else Color.White.copy(alpha = 0.35f), modifier = Modifier.weight(1f), onClick = { showLabMode = true; labSubMode = LabSubMode.EDIT })
                 }
 
                 if (!showLabMode) {
@@ -695,7 +712,7 @@ fun SmartPhotoLabScreen(
                     }
                 }
 
-                AnimatedVisibility(visible = qualityReport != null) {
+                AnimatedVisibility(visible = labSubMode == LabSubMode.LAB && qualityReport != null) {
                     qualityReport?.let { report ->
                         GlassLabCard(
                             modifier = Modifier.fillMaxWidth(),
@@ -791,7 +808,50 @@ fun SmartPhotoLabScreen(
                     }
                 }
 
-                if (sourceBitmap != null) {
+                if (labSubMode == LabSubMode.LAB && sourceBitmap != null) {
+                        GlassPillButton(
+                            label = when {
+                                isSaving -> "Saving..."
+                                isArabic -> "حفظ الصورة المعدّلة في المعرض"
+                                else -> "Save Edited Photo"
+                            },
+                            accent = Color(0xFF34D399),
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                val baseUri = selectedUri ?: return@GlassPillButton
+                                if (isSaving) return@GlassPillButton
+                                isSaving = true
+                                scope.launch {
+                                    val ok = withContext(Dispatchers.IO) {
+                                        val full = loadOrientedBitmap(context, baseUri, 2048) ?: return@withContext false
+                                        val edited = applyPhotoAdjustments(
+                                            full,
+                                            PhotoAdjustments(exposure, contrast, saturation, sharpness, noiseReduction)
+                                        )
+                                        saveBitmapToGallery(context, edited, "LGC_LAB") != null
+                                    }
+                                    isSaving = false
+                                    statusMessage = if (ok) {
+                                        if (isArabic) "تم حفظ النسخة المعدّلة في المعرض بنجاح." else "Edited photo saved to gallery."
+                                    } else {
+                                        if (isArabic) "حدث خطأ أثناء الحفظ." else "Could not save photo."
+                                    }
+                                }
+                            }
+                        )
+
+                        statusMessage?.let { msg ->
+                            Text(
+                                text = msg,
+                                color = Color(0xFF6EE7B7),
+                                fontSize = 12.sp,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+
+                    if (labSubMode == LabSubMode.EDIT && sourceBitmap != null) {
                     GlassLabCard(modifier = Modifier.fillMaxWidth()) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Row(
