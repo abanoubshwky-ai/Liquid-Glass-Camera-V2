@@ -905,7 +905,6 @@ fun SmartPhotoLabScreen(
         }
     }
 }
-}
 
 @Composable
 private fun GalleryToolItem(
@@ -1037,7 +1036,6 @@ private fun GalleryGlyph(
             }
         }
     }
-}
 }
 
 @Composable
