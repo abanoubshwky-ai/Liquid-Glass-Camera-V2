@@ -32,6 +32,8 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
+import android.graphics.RenderEffect
+import androidx.compose.ui.graphics.asComposeRenderEffect
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.media.ExifInterface
@@ -659,7 +661,32 @@ fun SmartPhotoLabScreen(
                                 bitmap = shown.asImageBitmap(),
                                 contentDescription = null,
                                 contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        if (!showOriginal &&
+                                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                                            (abs(exposure) > 0.01f || abs(contrast) > 0.01f || abs(saturation) > 0.01f)
+                                        ) {
+                                            val expScale = (1f + exposure * 0.45f).coerceIn(0.45f, 1.85f)
+                                            val conScale = (1f + contrast * 0.55f).coerceIn(0.4f, 1.9f)
+                                            val conTranslate = (1f - conScale) * 127.5f
+                                            val satVal = (1f + saturation * 0.85f).coerceIn(0f, 2.2f)
+                                            val cm = ColorMatrix().apply { setSaturation(satVal) }
+                                            val tone = ColorMatrix(
+                                                floatArrayOf(
+                                                    expScale * conScale, 0f, 0f, 0f, conTranslate,
+                                                    0f, expScale * conScale, 0f, 0f, conTranslate,
+                                                    0f, 0f, expScale * conScale, 0f, conTranslate,
+                                                    0f, 0f, 0f, 1f, 0f
+                                                )
+                                            )
+                                            cm.postConcat(tone)
+                                            renderEffect = RenderEffect
+                                                .createColorFilterEffect(ColorMatrixColorFilter(cm))
+                                                .asComposeRenderEffect()
+                                        }
+                                    }
                             )
                             Surface(
                                 modifier = Modifier
@@ -1347,31 +1374,31 @@ private fun analyzePhotoQuality(bitmap: Bitmap): PhotoQualityReport {
         recDenoise = ((noiseScore - 0.25f) * 0.8f).coerceIn(0.2f, 0.7f)
     }
 
-    if (sharpnessScore < 0.32f) {
+    if (sharpnessScore < 0.38f) {
         issuesAr.add("الوضوح والحدة يحتاجان إلى زيادة طفيفة.")
         issuesEn.add("Detail clarity looks slightly soft.")
-        recSharp = 0.35f
+        recSharp = 0.46f
     }
 
-    if (meanSat < 0.20f) {
+    if (meanSat < 0.24f) {
         issuesAr.add("الألوان باهتة قليلًا ويمكن تعزيز تشبّعها.")
         issuesEn.add("Colors look a little muted.")
-        recSat = 0.22f
+        recSat = 0.34f
     }
 
-    if (contrastNorm < 0.45f) {
+    if (contrastNorm < 0.52f) {
         issuesAr.add("التباين منخفض نسبيًا بين المناطق الفاتحة والداكنة.")
         issuesEn.add("Contrast is a bit flat.")
-        recCon = 0.20f
+        recCon = 0.32f
     }
 
     val isGreat = issuesAr.isEmpty()
     if (isGreat) {
-        recExp = 0.08f
-        recCon = 0.16f
-        recSat = 0.18f
-        recSharp = 0.26f
-        recDenoise = 0.12f
+        recExp = 0.16f
+        recCon = 0.28f
+        recSat = 0.30f
+        recSharp = 0.42f
+        recDenoise = 0.22f
     }
     val summaryAr = if (isGreat) {
         "الصورة ممتازة ونقية بإضاءة متوازنة وألوان طبيعية، ولا تحتاج إلى تعديلات كبيرة. ويمكنك استخدام أدوات التعديل اليدوي متى شئت."
@@ -1423,28 +1450,57 @@ internal fun applyPhotoAdjustments(src: Bitmap, adj: PhotoAdjustments): Bitmap {
     val pixels = IntArray(w * h)
     src.getPixels(pixels, 0, w, 0, 0, w, h)
 
-    val gamma = (1.0 - adj.exposure * 0.42).coerceIn(0.48, 1.65)
-    val contrastAmt = adj.contrast * 0.85f
+    var wbR = 1f
+    var wbG = 1f
+    var wbB = 1f
+    if (abs(adj.exposure) > 0.05f || abs(adj.contrast) > 0.05f || abs(adj.saturation) > 0.05f) {
+        var sumR = 0.0
+        var sumG = 0.0
+        var sumB = 0.0
+        var sampleCount = 0
+        var idx = 0
+        while (idx < pixels.size) {
+            val c = pixels[idx]
+            sumR += ((c shr 16) and 0xFF)
+            sumG += ((c shr 8) and 0xFF)
+            sumB += (c and 0xFF)
+            sampleCount++
+            idx += 8
+        }
+        if (sampleCount > 0) {
+            val avgR = (sumR / sampleCount).toFloat()
+            val avgG = (sumG / sampleCount).toFloat()
+            val avgB = (sumB / sampleCount).toFloat()
+            val avgGray = (avgR + avgG + avgB) / 3f
+            val strength = 0.28f
+            if (avgR > 1f) wbR = 1f + ((avgGray / avgR) - 1f) * strength
+            if (avgG > 1f) wbG = 1f + ((avgGray / avgG) - 1f) * strength
+            if (avgB > 1f) wbB = 1f + ((avgGray / avgB) - 1f) * strength
+        }
+    }
+
+    val gamma = (1.0 - adj.exposure * 0.62).coerceIn(0.42, 1.75)
+    val contrastAmt = adj.contrast * 1.15f
     val lut = IntArray(256) { i ->
         var x = (i / 255.0).pow(gamma).toFloat()
         if (abs(contrastAmt) > 0.005f) {
             val s = x * x * (3f - 2f * x)
             x = (x + (s - x) * contrastAmt).coerceIn(0f, 1f)
         }
-        if (adj.exposure > 0.05f && x > 0.82f) {
-            val t = (x - 0.82f) / 0.18f
-            x = 0.82f + 0.18f * (1f - (1f - t) * (1f - t) * 0.85f)
+        if (adj.exposure > 0.05f && x > 0.78f) {
+            val t = (x - 0.78f) / 0.22f
+            x = 0.78f + 0.22f * (1f - (1f - t) * (1f - t) * 0.85f)
         }
         (x * 255f).roundToInt().coerceIn(0, 255)
     }
 
-    val satBoost = adj.saturation * 0.90f
+    val satBoost = adj.saturation * 1.18f
     val out = IntArray(w * h)
     for (i in pixels.indices) {
         val c = pixels[i]
-        var r = lut[(c shr 16) and 0xFF].toFloat()
-        var g = lut[(c shr 8) and 0xFF].toFloat()
-        var b = lut[c and 0xFF].toFloat()
+        var r = lut[(((c shr 16) and 0xFF) * wbR).roundToInt().coerceIn(0, 255)].toFloat()
+        var g = lut[(((c shr 8) and 0xFF) * wbG).roundToInt().coerceIn(0, 255)].toFloat()
+        var b = lut[((c and 0xFF) * wbB).roundToInt().coerceIn(0, 255)].toFloat()
         if (abs(satBoost) > 0.005f) {
             val y = 0.299f * r + 0.587f * g + 0.114f * b
             val maxC = max(r, max(g, b))
@@ -1503,7 +1559,7 @@ private fun applyEdgePreservingDenoise(pixels: IntArray, w: Int, h: Int, amount:
 
 private fun applyUnsharpMask(pixels: IntArray, w: Int, h: Int, amount: Float): IntArray {
     val out = IntArray(pixels.size)
-    val gain = (amount * 1.45f).coerceIn(0f, 1.45f)
+    val gain = (amount * 1.85f).coerceIn(0f, 1.85f)
     for (y in 0 until h) {
         val yUp = (y - 1).coerceAtLeast(0) * w; val yMid = y * w; val yDn = (y + 1).coerceAtMost(h - 1) * w
         for (x in 0 until w) {
