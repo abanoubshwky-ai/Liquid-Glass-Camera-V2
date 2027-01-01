@@ -6,6 +6,23 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.RenderEffect
+import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.TotalCaptureResult
+import android.hardware.camera2.params.Face
+import android.media.AudioManager
+import android.media.MediaActionSound
+import androidx.camera.camera2.interop.Camera2Interop
+import androidx.camera.core.FocusMeteringAction
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.graphicsLayer
+import java.util.concurrent.TimeUnit
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
@@ -195,21 +212,34 @@ fun CameraScreen(
     val physicalBackLenses = remember(context) {
         runCatching {
             val mgr = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
-            mgr.cameraIdList.mapNotNull { id ->
-                val c = mgr.getCameraCharacteristics(id)
-                val facing = c.get(CameraCharacteristics.LENS_FACING)
-                if (facing != CameraCharacteristics.LENS_FACING_BACK) return@mapNotNull null
-                val fl = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull() ?: 99f
-                val minFocus = c.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
-                Triple(id, fl, minFocus)
-            }.sortedBy { it.second }
+            val logicalIds = mgr.cameraIdList.toSet()
+            val candidateIds = linkedSetOf<String>()
+            candidateIds.addAll(logicalIds)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                logicalIds.forEach { id ->
+                    runCatching {
+                        candidateIds.addAll(mgr.getCameraCharacteristics(id).physicalCameraIds)
+                    }
+                }
+            }
+            (0..7).forEach { candidateIds.add(it.toString()) }
+            candidateIds.mapNotNull { id ->
+                runCatching {
+                    val c = mgr.getCameraCharacteristics(id)
+                    val facing = c.get(CameraCharacteristics.LENS_FACING)
+                    if (facing != CameraCharacteristics.LENS_FACING_BACK) return@mapNotNull null
+                    val fl = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull() ?: 99f
+                    val minFocus = c.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
+                    BackLensInfo(id, fl, minFocus, isLogicalPublic = id in logicalIds)
+                }.getOrNull()
+            }.sortedBy { it.focalLength }
         }.getOrDefault(emptyList())
     }
     val ultraWideBackId = remember(physicalBackLenses) {
-        if (physicalBackLenses.size >= 2) physicalBackLenses.first().first else null
+        if (physicalBackLenses.size >= 2) physicalBackLenses.firstOrNull { it.isLogicalPublic }?.id else null
     }
     val macroBackId = remember(physicalBackLenses) {
-        physicalBackLenses.maxByOrNull { it.third }?.takeIf { physicalBackLenses.size >= 2 && it.third > 8f }?.first
+        physicalBackLenses.filter { it.isLogicalPublic }.maxByOrNull { it.minFocusDistance }?.takeIf { physicalBackLenses.size >= 2 && it.minFocusDistance > 8f }?.id
     }
 
     // Pro mode real adjustments
@@ -236,6 +266,36 @@ fun CameraScreen(
     var boundCamera by remember { mutableStateOf<Camera?>(null) }
     var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
     var videoCapture by remember { mutableStateOf<VideoCapture<Recorder>?>(null) }
+    var showZoomArc by remember { mutableStateOf(false) }
+    var zoomArcToken by remember { mutableIntStateOf(0) }
+    var focusPoint by remember { mutableStateOf<Offset?>(null) }
+    var focusToken by remember { mutableIntStateOf(0) }
+    var detectedFaces by remember { mutableStateOf<List<Face>>(emptyList()) }
+    val animatedZoom by animateFloatAsState(
+        targetValue = selectedZoom.coerceIn(minZoom, maxZoom),
+        animationSpec = tween(260, easing = FastOutSlowInEasing),
+        label = "smoothZoom"
+    )
+    val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
+    val shutterSound = remember {
+        runCatching { MediaActionSound().apply { load(MediaActionSound.SHUTTER_CLICK) } }.getOrNull()
+    }
+    DisposableEffect(Unit) {
+        onDispose { runCatching { shutterSound?.release() } }
+    }
+    LaunchedEffect(zoomArcToken) {
+        if (zoomArcToken > 0) {
+            showZoomArc = true
+            delay(2100)
+            showZoomArc = false
+        }
+    }
+    LaunchedEffect(focusToken) {
+        if (focusToken > 0) {
+            delay(1600)
+            focusPoint = null
+        }
+    }
 
     val previewView = remember {
         PreviewView(context).apply {
@@ -288,9 +348,20 @@ fun CameraScreen(
         label = "lensScalePulse"
     )
 
+    LaunchedEffect(boundCamera, animatedZoom, activeFacing) {
+        val camera = boundCamera ?: return@LaunchedEffect
+        val ratio = if (activeFacing == CameraFacing.FRONT && minZoom >= 0.96f) {
+            if (animatedZoom <= 0.85f) minZoom else (minZoom * 1.25f).coerceAtMost(maxZoom)
+        } else {
+            animatedZoom.coerceIn(minZoom, maxZoom)
+        }
+        runCatching { camera.cameraControl.setZoomRatio(ratio) }
+    }
+
     // Smoothly apply front wide (0.8x = full widest sensor FOV) vs standard (1x)
     fun applyZoomSelection(targetPreset: Float, triggerBlur: Boolean = true) {
         selectedZoom = targetPreset
+        zoomArcToken++
         val camera = boundCamera ?: return
         val hardwareRatio = if (activeFacing == CameraFacing.FRONT) {
             if (minZoom < 0.96f) {
@@ -303,7 +374,7 @@ fun CameraScreen(
         } else {
             targetPreset.coerceIn(minZoom, maxZoom)
         }
-        camera.cameraControl.setZoomRatio(hardwareRatio)
+        // Smooth zoom ratio is applied via animatedZoom LaunchedEffect
         if (triggerBlur) lensBlurToken += 1
     }
 
@@ -328,7 +399,7 @@ fun CameraScreen(
         if (!expState.isExposureCompensationSupported) return@LaunchedEffect
         val range = expState.exposureCompensationRange
         val targetIndex = when (selectedMode) {
-            ShootingMode.NIGHT -> ((range.upper * 2) / 3).coerceIn(range.lower, range.upper)
+            ShootingMode.NIGHT -> (range.upper / 5).coerceIn(0, 3).coerceIn(range.lower, range.upper)
             ShootingMode.PRO -> (proExposure * (range.upper / 2f)).roundToInt().coerceIn(range.lower, range.upper)
             else -> 0
         }
@@ -360,7 +431,25 @@ fun CameraScreen(
         providerFuture.addListener({
             runCatching {
                 val cameraProvider = providerFuture.get()
-                val preview = Preview.Builder().build().also {
+                val previewBuilder = Preview.Builder()
+                    runCatching {
+                        Camera2Interop.Extender(previewBuilder)
+                            .setCaptureRequestOption(
+                                CaptureRequest.STATISTICS_FACE_DETECT_MODE,
+                                CaptureRequest.STATISTICS_FACE_DETECT_MODE_SIMPLE
+                            )
+                            .setSessionCaptureCallback(object : CameraCaptureSession.CaptureCallback() {
+                                override fun onCaptureCompleted(
+                                    session: CameraCaptureSession,
+                                    request: CaptureRequest,
+                                    result: TotalCaptureResult
+                                ) {
+                                    val faces = result.get(CaptureResult.STATISTICS_FACES)
+                                    detectedFaces = faces?.toList().orEmpty()
+                                }
+                            })
+                    }
+                    val preview = previewBuilder.build().also {
                     it.surfaceProvider = previewView.surfaceProvider
                 }
                 val capture = ImageCapture.Builder()
@@ -485,8 +574,44 @@ fun CameraScreen(
                 ) {
                     AndroidView(
                         factory = { previewView },
-                        modifier = Modifier.fillMaxSize()
-                    )
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            if (selectedMode == ShootingMode.PRO && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                val brightness = proExposure * 60f
+                                val contrast = 1f + proContrast * 0.6f
+                                val sat = 1f + proSaturation * 0.9f
+                                val t = (-0.5f * contrast + 0.5f) * 255f + brightness
+                                val cm = ColorMatrix().apply {
+                                    setSaturation(sat.coerceAtLeast(0f))
+                                    postConcat(ColorMatrix(floatArrayOf(
+                                        contrast, 0f, 0f, 0f, t,
+                                        0f, contrast, 0f, 0f, t,
+                                        0f, 0f, contrast, 0f, t,
+                                        0f, 0f, 0f, 1f, 0f
+                                    )))
+                                }
+                                renderEffect = RenderEffect.createColorFilterEffect(
+                                    ColorMatrixColorFilter(cm)
+                                ).asComposeRenderEffect()
+                            } else {
+                                renderEffect = null
+                            }
+                        }
+                        .pointerInput(boundCamera, previewView) {
+                            detectTapGestures { offset ->
+                                val camera = boundCamera ?: return@detectTapGestures
+                                focusPoint = offset
+                                focusToken++
+                                val point = previewView.meteringPointFactory.createPoint(offset.x, offset.y)
+                                val action = FocusMeteringAction.Builder(
+                                    point,
+                                    FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE
+                                ).setAutoCancelDuration(3, TimeUnit.SECONDS).build()
+                                runCatching { camera.cameraControl.startFocusAndMetering(action) }
+                            }
+                        }
+                )
                     // Subtle frosted veil fallback during lens switch on Android < 12
                     if (lensSwitching && Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
                         Box(
@@ -514,6 +639,20 @@ fun CameraScreen(
 
             if (hasCameraPermission && showGrid && !showFrontOvalScreenFlash) {
                 RuleOfThirdsGridOverlay()
+        }
+        if (hasCameraPermission && detectedFaces.isNotEmpty() && !showFrontOvalScreenFlash) {
+            FaceTrackingOverlay(faces = detectedFaces, isFront = activeFacing == CameraFacing.FRONT)
+        }
+        focusPoint?.let { pt ->
+            FocusReticleOverlay(point = pt)
+        }
+        if (hasCameraPermission && showZoomArc) {
+            CurvedZoomArcOverlay(
+                zoom = animatedZoom,
+                minZoom = minZoom,
+                maxZoom = maxZoom,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 232.dp)
+            )
             }
 
             // Wide oval white screen flash overlay for Front Camera
@@ -672,8 +811,8 @@ fun CameraScreen(
                     isArabic = isArabic,
                     isVideoMode = selectedMode == ShootingMode.VIDEO,
                     isRecording = activeRecording != null,
-                    isCapturing = isCapturing,
-                    enabled = hasCameraPermission && !isCapturing,
+                    isCapturing = false,
+                    enabled = hasCameraPermission,
                     thumbBitmap = thumbBitmap,
                     thumbPulse = thumbPulse,
                     onOpenLab = { onOpenImageLab(lastCapturedUri) },
@@ -731,6 +870,9 @@ fun CameraScreen(
 
                         // Photo capture (silent save to gallery — NO popup dialog!)
                         val capture = imageCapture ?: return@ShutterGlassControlsRow
+                                    if (audioManager.ringerMode == AudioManager.RINGER_MODE_NORMAL) {
+                                        runCatching { shutterSound?.play(MediaActionSound.SHUTTER_CLICK) }
+                                    }
                         isCapturing = true
                         val useScreenFlash = activeFacing == CameraFacing.FRONT && flashState == FlashState.ON
                         if (useScreenFlash) screenFlashActive = true
@@ -769,7 +911,7 @@ fun CameraScreen(
                                             withContext(Dispatchers.IO) {
                                                 val modeAdj = when (selectedMode) {
                                                     ShootingMode.NIGHT -> PhotoAdjustments(
-                                                        exposure = 0.46f,
+                                                        exposure = 0.22f,
                                                         contrast = 0.18f,
                                                         saturation = 0.16f,
                                                         sharpness = 0.28f,
@@ -834,7 +976,7 @@ private fun FrontOvalScreenFlashOverlay(
     modifier: Modifier = Modifier
 ) {
     Canvas(modifier = modifier) {
-        val ovalWidth = size.width * 0.80f
+        val ovalWidth = size.width * 0.72f
         val ovalHeight = size.height * 0.62f
         val left = (size.width - ovalWidth) / 2f
         val top = (size.height - ovalHeight) / 2f - size.height * 0.04f
@@ -1472,6 +1614,149 @@ private fun CameraPermissionCard(
 }
 
 @Composable
+private data class BackLensInfo(
+    val id: String,
+    val focalLength: Float,
+    val minFocusDistance: Float,
+    val isLogicalPublic: Boolean
+)
+
+@Composable
+private fun CurvedZoomArcOverlay(
+    zoom: Float,
+    minZoom: Float,
+    maxZoom: Float,
+    modifier: Modifier = Modifier
+) {
+    val range = (maxZoom - minZoom).coerceAtLeast(0.1f)
+    val progress = ((zoom - minZoom) / range).coerceIn(0f, 1f)
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(24.dp))
+            .background(Color.Black.copy(alpha = 0.42f))
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = String.format(Locale.US, "%.1fx", zoom),
+            color = Color(0xFFFFD60A),
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        Canvas(modifier = Modifier.width(200.dp).height(44.dp)) {
+            val ticks = 29
+            val cx = size.width / 2f
+            val radius = size.width * 0.9f
+            val cy = size.height + radius - 14.dp.toPx()
+            val startAngle = -112f
+            val sweepAngle = 44f
+            for (i in 0 until ticks) {
+                val frac = i / (ticks - 1f)
+                val angleDeg = startAngle + frac * sweepAngle
+                val angleRad = Math.toRadians(angleDeg.toDouble())
+                val isMajor = i % 7 == 0
+                val innerR = radius - if (isMajor) 14.dp.toPx() else 8.dp.toPx()
+                val start = Offset(
+                    cx + (innerR * kotlin.math.cos(angleRad)).toFloat(),
+                    cy + (innerR * kotlin.math.sin(angleRad)).toFloat()
+                )
+                val end = Offset(
+                    cx + (radius * kotlin.math.cos(angleRad)).toFloat(),
+                    cy + (radius * kotlin.math.sin(angleRad)).toFloat()
+                )
+                drawLine(
+                    color = Color.White.copy(alpha = if (isMajor) 0.95f else 0.55f),
+                    start = start,
+                    end = end,
+                    strokeWidth = if (isMajor) 2.dp.toPx() else 1.2.dp.toPx(),
+                    cap = StrokeCap.Round
+                )
+            }
+            val activeAngleRad = Math.toRadians((startAngle + progress * sweepAngle).toDouble())
+            val pStart = Offset(
+                cx + ((radius - 18.dp.toPx()) * kotlin.math.cos(activeAngleRad)).toFloat(),
+                cy + ((radius - 18.dp.toPx()) * kotlin.math.sin(activeAngleRad)).toFloat()
+            )
+            val pEnd = Offset(
+                cx + ((radius + 2.dp.toPx()) * kotlin.math.cos(activeAngleRad)).toFloat(),
+                cy + ((radius + 2.dp.toPx()) * kotlin.math.sin(activeAngleRad)).toFloat()
+            )
+            drawLine(
+                color = Color(0xFFFFD60A),
+                start = pStart,
+                end = pEnd,
+                strokeWidth = 2.6.dp.toPx(),
+                cap = StrokeCap.Round
+            )
+        }
+    }
+}
+
+@Composable
+private fun FocusReticleOverlay(point: Offset) {
+    var shrunk by remember(point) { mutableStateOf(false) }
+    LaunchedEffect(point) { shrunk = true }
+    val scale by animateFloatAsState(
+        targetValue = if (shrunk) 1f else 1.35f,
+        animationSpec = tween(220, easing = FastOutSlowInEasing),
+        label = "focusReticleScale"
+    )
+    Canvas(modifier = Modifier.fillMaxSize()) {
+        val half = 34.dp.toPx() * scale
+        val corner = 12.dp.toPx()
+        val stroke = 2.2.dp.toPx()
+        val col = Color(0xFFFFD60A)
+        val l = point.x - half
+        val t = point.y - half
+        val r = point.x + half
+        val b = point.y + half
+        drawLine(col, Offset(l, t), Offset(l + corner, t), stroke, cap = StrokeCap.Round)
+        drawLine(col, Offset(l, t), Offset(l, t + corner), stroke, cap = StrokeCap.Round)
+        drawLine(col, Offset(r, t), Offset(r - corner, t), stroke, cap = StrokeCap.Round)
+        drawLine(col, Offset(r, t), Offset(r, t + corner), stroke, cap = StrokeCap.Round)
+        drawLine(col, Offset(l, b), Offset(l + corner, b), stroke, cap = StrokeCap.Round)
+        drawLine(col, Offset(l, b), Offset(l, b - corner), stroke, cap = StrokeCap.Round)
+        drawLine(col, Offset(r, b), Offset(r - corner, b), stroke, cap = StrokeCap.Round)
+        drawLine(col, Offset(r, b), Offset(r, b - corner), stroke, cap = StrokeCap.Round)
+    }
+}
+
+@Composable
+private fun FaceTrackingOverlay(
+    faces: List<Face>,
+    isFront: Boolean
+) {
+    val alpha by animateFloatAsState(
+        targetValue = if (faces.isNotEmpty()) 0.85f else 0f,
+        animationSpec = tween(220),
+        label = "faceTrackingAlpha"
+    )
+    Canvas(modifier = Modifier.fillMaxSize()) {
+        val col = Color.White.copy(alpha = alpha)
+        val stroke = 2.dp.toPx()
+        faces.take(3).forEach { face ->
+            val b = face.bounds
+            val cx = size.width * (if (isFront) 1f - ((b.exactCenterY() + 1000f) / 2000f) else ((b.exactCenterY() + 1000f) / 2000f))
+            val cy = size.height * ((b.exactCenterX() + 1000f) / 2000f)
+            val boxHalf = (minOf(size.width, size.height) * 0.14f).coerceAtLeast(36.dp.toPx())
+            val corner = 16.dp.toPx()
+            val l = (cx - boxHalf).coerceIn(12f, size.width - 12f)
+            val t = (cy - boxHalf).coerceIn(12f, size.height - 12f)
+            val r = (cx + boxHalf).coerceIn(12f, size.width - 12f)
+            val bt = (cy + boxHalf).coerceIn(12f, size.height - 12f)
+            drawLine(col, Offset(l, t), Offset(l + corner, t), stroke, cap = StrokeCap.Round)
+            drawLine(col, Offset(l, t), Offset(l, t + corner), stroke, cap = StrokeCap.Round)
+            drawLine(col, Offset(r, t), Offset(r - corner, t), stroke, cap = StrokeCap.Round)
+            drawLine(col, Offset(r, t), Offset(r, t + corner), stroke, cap = StrokeCap.Round)
+            drawLine(col, Offset(l, bt), Offset(l + corner, bt), stroke, cap = StrokeCap.Round)
+            drawLine(col, Offset(l, bt), Offset(l, bt - corner), stroke, cap = StrokeCap.Round)
+            drawLine(col, Offset(r, bt), Offset(r - corner, bt), stroke, cap = StrokeCap.Round)
+            drawLine(col, Offset(r, bt), Offset(r, bt - corner), stroke, cap = StrokeCap.Round)
+        }
+    }
+}
+
 private fun RuleOfThirdsGridOverlay() {
     Box(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -1479,15 +1764,15 @@ private fun RuleOfThirdsGridOverlay() {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(0.7.dp)
-                    .background(Color.White.copy(alpha = 0.22f))
+                    .height(0.9.dp)
+                    .background(Color.White.copy(alpha = 0.42f))
             )
             Spacer(modifier = Modifier.weight(1f))
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(0.7.dp)
-                    .background(Color.White.copy(alpha = 0.22f))
+                    .height(0.9.dp)
+                    .background(Color.White.copy(alpha = 0.42f))
             )
             Spacer(modifier = Modifier.weight(1f))
         }
@@ -1495,14 +1780,14 @@ private fun RuleOfThirdsGridOverlay() {
             Spacer(modifier = Modifier.weight(1f))
             Box(
                 modifier = Modifier
-                    .width(0.7.dp)
+                    .width(0.9.dp)
                     .fillMaxSize()
                     .background(Color.White.copy(alpha = 0.22f))
             )
             Spacer(modifier = Modifier.weight(1f))
             Box(
                 modifier = Modifier
-                    .width(0.7.dp)
+                    .width(0.9.dp)
                     .fillMaxSize()
                     .background(Color.White.copy(alpha = 0.22f))
             )
