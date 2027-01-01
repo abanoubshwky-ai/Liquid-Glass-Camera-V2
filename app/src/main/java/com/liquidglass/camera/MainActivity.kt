@@ -87,7 +87,7 @@ import kotlinx.coroutines.withContext
 private enum class AppTab {
     DEVICE_SCAN,
     CAMERA,
-    IMAGE_LAB
+    GALLERY
 }
 
 class MainActivity : ComponentActivity() {
@@ -251,11 +251,11 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onOpenImageLab = { uri ->
                                         if (uri != null) lastCapturedUri = uri
-                                        activeTab = AppTab.IMAGE_LAB
+                                        activeTab = AppTab.GALLERY
                                     }
                                 )
 
-                                AppTab.IMAGE_LAB -> SmartPhotoLabScreen(
+                                AppTab.GALLERY -> SmartPhotoLabScreen(
                                     language = language,
                                     onLanguageChange = { newLanguage ->
                                         scope.launch { preferencesStore.setLanguage(newLanguage) }
@@ -276,7 +276,7 @@ class MainActivity : ComponentActivity() {
                                 activeTab = activeTab,
                                 scanLabel = strings.tabDeviceScan,
                                 cameraLabel = cameraLabel,
-                                labLabel = strings.tabImageLab,
+                                galleryLabel = if (language == AppLanguage.ARABIC) "المعرض" else "Gallery",
                                 onSelect = { activeTab = it },
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
@@ -296,7 +296,7 @@ private fun FloatingGlassTabBar(
     activeTab: AppTab,
     scanLabel: String,
     cameraLabel: String,
-    labLabel: String,
+    galleryLabel: String,
     onSelect: (AppTab) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -339,7 +339,7 @@ private fun FloatingGlassTabBar(
                 )
                 .padding(5.dp)
         ) {
-            val slotWidth = maxWidth / tabs.size
+            val slotWidth = maxWidth / 3
             // Balanced, smooth liquid bubble speed (neither snapping too fast nor dragging)
             val bubbleOffset by animateDpAsState(
                 targetValue = slotWidth * selectedIndex,
@@ -382,9 +382,9 @@ private fun FloatingGlassTabBar(
                     modifier = Modifier.weight(1f)
                 )
                 GlassTabPillButton(
-                    label = labLabel,
-                    selected = activeTab == AppTab.IMAGE_LAB,
-                    onClick = { onSelect(AppTab.IMAGE_LAB) },
+                    label = galleryLabel,
+                    selected = activeTab == AppTab.GALLERY,
+                    onClick = { onSelect(AppTab.GALLERY) },
                     modifier = Modifier.weight(1f)
                 )
             }
