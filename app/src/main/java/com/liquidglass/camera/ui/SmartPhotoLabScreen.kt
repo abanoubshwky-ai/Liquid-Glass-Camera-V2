@@ -2,6 +2,28 @@ package com.liquidglass.camera.ui
 
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Fill
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import java.util.Date
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -132,6 +154,10 @@ fun SmartPhotoLabScreen(
     var showOriginal by remember { mutableStateOf(false) }
     var showLabMode by remember { mutableStateOf(false) }
     var galleryUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    var showGalleryChrome by remember { mutableStateOf(false) }
+    var rotationDegrees by remember { mutableIntStateOf(0) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
+    var favoriteUris by remember { mutableStateOf(context.getSharedPreferences("lgc_favorites", Context.MODE_PRIVATE).getStringSet("favorite_uris", emptySet())?.toSet() ?: emptySet()) }
     LaunchedEffect(initialPhotoUri) {
         val found = withContext(Dispatchers.IO) {
             val list = mutableListOf<Uri>()
@@ -211,6 +237,252 @@ fun SmartPhotoLabScreen(
     }
 
     CompositionLocalProvider(LocalLayoutDirection provides layoutDirection) {
+        if (!showLabMode) {
+            val pagerState = rememberPagerState(pageCount = { galleryUris.size.coerceAtLeast(1) })
+            val currentUri = galleryUris.getOrNull(pagerState.currentPage)
+            val isFavorite = currentUri != null && favoriteUris.contains(currentUri.toString())
+            val animRot by animateFloatAsState(targetValue = rotationDegrees.toFloat(), animationSpec = tween(220), label = "galleryRot")
+            var currentDateLabel by remember(currentUri) { mutableStateOf("") }
+            LaunchedEffect(pagerState.currentPage, galleryUris) {
+                rotationDegrees = 0
+                galleryUris.getOrNull(pagerState.currentPage)?.let { current ->
+                    if (current != selectedUri) selectedUri = current
+                }
+            }
+            LaunchedEffect(currentUri, isArabic) {
+                currentDateLabel = if (currentUri == null) "" else withContext(Dispatchers.IO) {
+                    val tsMs = runCatching {
+                        context.contentResolver.query(
+                            currentUri,
+                            arrayOf(MediaStore.Images.Media.DATE_TAKEN, MediaStore.Images.Media.DATE_ADDED),
+                            null, null, null
+                        )?.use { c ->
+                            if (c.moveToFirst()) {
+                                val taken = c.getLong(0)
+                                val added = c.getLong(1)
+                                if (taken > 0L) taken else if (added > 0L) added * 1000L else 0L
+                            } else 0L
+                        } ?: 0L
+                    }.getOrDefault(0L)
+                    val dateObj = if (tsMs > 0L) Date(tsMs) else Date()
+                    val locale = if (isArabic) Locale("ar") else Locale.US
+                    SimpleDateFormat("dd MMM yyyy • HH:mm", locale).format(dateObj)
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { showGalleryChrome = !showGalleryChrome }
+            ) {
+                if (galleryUris.isEmpty()) {
+                    Column(
+                        modifier = Modifier.align(Alignment.Center).padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            text = if (isArabic) "لا توجد صور للعرض حاليًا" else "No photos to display yet",
+                            color = Color.White,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = if (isArabic) "التقط صورة بالكاميرا أو اختر صورة من الجهاز لعرضها هنا." else "Capture a photo or pick one from your device.",
+                            color = Color.White.copy(alpha = 0.65f),
+                            fontSize = 13.sp,
+                            textAlign = TextAlign.Center
+                        )
+                        GlassPillButton(
+                            label = if (isArabic) "اختر صورة" else "Pick Photo",
+                            accent = Color(0xFF38BDF8),
+                            onClick = {
+                                pickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            }
+                        )
+                    }
+                } else {
+                    HorizontalPager(
+                        state = pagerState,
+                        modifier = Modifier.fillMaxSize()
+                    ) { page ->
+                        val pageUri = galleryUris.getOrNull(page)
+                        var pageBmp by remember(pageUri) { mutableStateOf<Bitmap?>(null) }
+                        LaunchedEffect(pageUri) {
+                            if (pageUri != null) {
+                                pageBmp = withContext(Dispatchers.IO) { loadOrientedBitmap(context, pageUri, 1280) }
+                            }
+                        }
+                        Box(
+                            modifier = Modifier.fillMaxSize().background(Color.Black),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            val bmp = pageBmp
+                            if (bmp != null) {
+                                Image(
+                                    bitmap = bmp.asImageBitmap(),
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer { rotationZ = animRot }
+                                )
+                            } else {
+                                CircularProgressIndicator(color = Color.White.copy(alpha = 0.7f))
+                            }
+                        }
+                    }
+                }
+                AnimatedVisibility(
+                    visible = showGalleryChrome,
+                    enter = fadeIn(tween(180)),
+                    exit = fadeOut(tween(180)),
+                    modifier = Modifier.align(Alignment.TopCenter)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color.Black.copy(alpha = 0.68f))
+                            .statusBarsPadding()
+                            .padding(horizontal = 8.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        IconButton(onClick = { showGalleryChrome = false }) {
+                            GalleryGlyph(kind = "back", color = Color.White)
+                        }
+                        Text(
+                            text = currentDateLabel,
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(onClick = { rotationDegrees = (rotationDegrees + 90) % 360 }) {
+                            GalleryGlyph(kind = "rotate", color = Color.White)
+                        }
+                    }
+                }
+                AnimatedVisibility(
+                    visible = showGalleryChrome && currentUri != null,
+                    enter = fadeIn(tween(180)),
+                    exit = fadeOut(tween(180)),
+                    modifier = Modifier.align(Alignment.BottomCenter)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color.Black.copy(alpha = 0.68f))
+                            .navigationBarsPadding()
+                            .padding(start = 8.dp, end = 8.dp, top = 10.dp, bottom = 92.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        GalleryToolItem(
+                            kind = "lab",
+                            label = if (isArabic) "المختبر" else "Lab",
+                            tint = Color(0xFF34D399),
+                            onClick = {
+                                selectedUri = currentUri
+                                showLabMode = true
+                            }
+                        )
+                        GalleryToolItem(
+                            kind = "edit",
+                            label = if (isArabic) "تعديل" else "Edit",
+                            tint = Color(0xFF38BDF8),
+                            onClick = {
+                                selectedUri = currentUri
+                                showLabMode = true
+                            }
+                        )
+                        GalleryToolItem(
+                            kind = if (isFavorite) "fav_filled" else "fav",
+                            label = if (isArabic) "المفضلة" else "Favorite",
+                            tint = if (isFavorite) Color(0xFFF43F5E) else Color.White,
+                            onClick = {
+                                val uriStr = currentUri?.toString() ?: return@GalleryToolItem
+                                val updated = if (favoriteUris.contains(uriStr)) favoriteUris - uriStr else favoriteUris + uriStr
+                                favoriteUris = updated
+                                context.getSharedPreferences("lgc_favorites", Context.MODE_PRIVATE)
+                                    .edit()
+                                    .putStringSet("favorite_uris", updated)
+                                    .apply()
+                            }
+                        )
+                        GalleryToolItem(
+                            kind = "delete",
+                            label = if (isArabic) "حذف" else "Delete",
+                            tint = Color(0xFFF87171),
+                            onClick = { showDeleteConfirm = true }
+                        )
+                        GalleryToolItem(
+                            kind = "share",
+                            label = if (isArabic) "مشاركة" else "Share",
+                            tint = Color.White,
+                            onClick = {
+                                val uri = currentUri ?: return@GalleryToolItem
+                                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "image/*"
+                                    putExtra(Intent.EXTRA_STREAM, uri)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                runCatching {
+                                    context.startActivity(
+                                        Intent.createChooser(shareIntent, if (isArabic) "مشاركة الصورة" else "Share photo")
+                                    )
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+            if (showDeleteConfirm && currentUri != null) {
+                AlertDialog(
+                    onDismissRequest = { showDeleteConfirm = false },
+                    title = { Text(if (isArabic) "حذف الصورة" else "Delete Photo") },
+                    text = { Text(if (isArabic) "هل أنت متأكد أنك تريد حذف هذه الصورة؟" else "Are you sure you want to delete this photo?") },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            val uriToDelete = currentUri
+                            showDeleteConfirm = false
+                            scope.launch {
+                                val deleted = withContext(Dispatchers.IO) {
+                                    runCatching { context.contentResolver.delete(uriToDelete, null, null) > 0 }.getOrDefault(false)
+                                }
+                                if (deleted) {
+                                    val updatedList = galleryUris.filterNot { it == uriToDelete }
+                                    galleryUris = updatedList
+                                    selectedUri = updatedList.firstOrNull()
+                                    val uriStr = uriToDelete.toString()
+                                    if (favoriteUris.contains(uriStr)) {
+                                        val updatedFav = favoriteUris - uriStr
+                                        favoriteUris = updatedFav
+                                        context.getSharedPreferences("lgc_favorites", Context.MODE_PRIVATE)
+                                            .edit()
+                                            .putStringSet("favorite_uris", updatedFav)
+                                            .apply()
+                                    }
+                                }
+                            }
+                        }) {
+                            Text(if (isArabic) "حذف" else "Delete", color = Color(0xFFEF4444))
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showDeleteConfirm = false }) {
+                            Text(if (isArabic) "إلغاء" else "Cancel")
+                        }
+                    }
+                )
+            }
+        } else {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -629,6 +901,272 @@ fun SmartPhotoLabScreen(
                     }
                 }
                 }
+            }
+        }
+    }
+}
+}
+
+@Composable
+private fun GalleryToolItem(
+    kind: String,
+    label: String,
+    tint: Color,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = 0.12f)),
+            contentAlignment = Alignment.Center
+        ) {
+            GalleryGlyph(kind = kind, color = tint, modifier = Modifier.size(20.dp))
+        }
+        Text(
+            text = label,
+            color = Color.White.copy(alpha = 0.92f),
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium
+        )
+    }
+}
+
+@Composable
+private fun GalleryGlyph(
+    kind: String,
+    color: Color,
+    modifier: Modifier = Modifier.size(24.dp)
+) {
+    androidx.compose.foundation.Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val stroke = Stroke(width = w * 0.11f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        when (kind) {
+            "back" -> {
+                val path = Path().apply {
+                    moveTo(w * 0.62f, h * 0.2f)
+                    lineTo(w * 0.3f, h * 0.5f)
+                    lineTo(w * 0.62f, h * 0.8f)
+                }
+                drawPath(path, color = color, style = stroke)
+            }
+            "rotate" -> {
+                drawArc(
+                    color = color,
+                    startAngle = -55f,
+                    sweepAngle = 285f,
+                    useCenter = false,
+                    topLeft = Offset(w * 0.15f, h * 0.15f),
+                    size = Size(w * 0.7f, h * 0.7f),
+                    style = stroke
+                )
+                val arrow = Path().apply {
+                    moveTo(w * 0.68f, h * 0.12f)
+                    lineTo(w * 0.82f, h * 0.26f)
+                    lineTo(w * 0.63f, h * 0.32f)
+                }
+                drawPath(arrow, color = color, style = stroke)
+            }
+            "lab" -> {
+                val flask = Path().apply {
+                    moveTo(w * 0.38f, h * 0.18f)
+                    lineTo(w * 0.62f, h * 0.18f)
+                    lineTo(w * 0.56f, h * 0.44f)
+                    lineTo(w * 0.82f, h * 0.82f)
+                    lineTo(w * 0.18f, h * 0.82f)
+                    lineTo(w * 0.44f, h * 0.44f)
+                    close()
+                }
+                drawPath(flask, color = color, style = stroke)
+                drawLine(color, Offset(w * 0.32f, h * 0.65f), Offset(w * 0.68f, h * 0.65f), strokeWidth = w * 0.08f, cap = StrokeCap.Round)
+            }
+            "edit" -> {
+                val pencil = Path().apply {
+                    moveTo(w * 0.22f, h * 0.78f)
+                    lineTo(w * 0.28f, h * 0.58f)
+                    lineTo(w * 0.68f, h * 0.18f)
+                    lineTo(w * 0.82f, h * 0.32f)
+                    lineTo(w * 0.42f, h * 0.72f)
+                    close()
+                }
+                drawPath(pencil, color = color, style = stroke)
+                drawLine(color, Offset(w * 0.6f, h * 0.26f), Offset(w * 0.74f, h * 0.4f), strokeWidth = w * 0.09f)
+            }
+            "fav", "fav_filled" -> {
+                val heart = Path().apply {
+                    moveTo(w * 0.5f, h * 0.82f)
+                    cubicTo(w * 0.16f, h * 0.6f, w * 0.12f, h * 0.34f, w * 0.28f, h * 0.23f)
+                    cubicTo(w * 0.4f, h * 0.15f, w * 0.48f, h * 0.24f, w * 0.5f, h * 0.3f)
+                    cubicTo(w * 0.52f, h * 0.24f, w * 0.6f, h * 0.15f, w * 0.72f, h * 0.23f)
+                    cubicTo(w * 0.88f, h * 0.34f, w * 0.84f, h * 0.6f, w * 0.5f, h * 0.82f)
+                    close()
+                }
+                drawPath(heart, color = color, style = if (kind == "fav_filled") Fill else stroke)
+            }
+            "delete" -> {
+                drawLine(color, Offset(w * 0.2f, h * 0.26f), Offset(w * 0.8f, h * 0.26f), strokeWidth = w * 0.1f, cap = StrokeCap.Round)
+                drawLine(color, Offset(w * 0.38f, h * 0.16f), Offset(w * 0.62f, h * 0.16f), strokeWidth = w * 0.1f, cap = StrokeCap.Round)
+                drawRoundRect(
+                    color = color,
+                    topLeft = Offset(w * 0.26f, h * 0.28f),
+                    size = Size(w * 0.48f, h * 0.56f),
+                    cornerRadius = CornerRadius(w * 0.08f, w * 0.08f),
+                    style = stroke
+                )
+                drawLine(color, Offset(w * 0.42f, h * 0.44f), Offset(w * 0.42f, h * 0.68f), strokeWidth = w * 0.08f, cap = StrokeCap.Round)
+                drawLine(color, Offset(w * 0.58f, h * 0.44f), Offset(w * 0.58f, h * 0.68f), strokeWidth = w * 0.08f, cap = StrokeCap.Round)
+            }
+            "share" -> {
+                val top = Offset(w * 0.74f, h * 0.22f)
+                val mid = Offset(w * 0.24f, h * 0.5f)
+                val bot = Offset(w * 0.74f, h * 0.78f)
+                drawLine(color, mid, top, strokeWidth = w * 0.1f, cap = StrokeCap.Round)
+                drawLine(color, mid, bot, strokeWidth = w * 0.1f, cap = StrokeCap.Round)
+                drawCircle(color = color, radius = w * 0.11f, center = top)
+                drawCircle(color = color, radius = w * 0.11f, center = mid)
+                drawCircle(color = color, radius = w * 0.11f, center = bot)
+            }
+        }
+    }
+}
+}
+
+@Composable
+private fun GalleryToolItem(
+    kind: String,
+    label: String,
+    tint: Color,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = 0.12f)),
+            contentAlignment = Alignment.Center
+        ) {
+            GalleryGlyph(kind = kind, color = tint, modifier = Modifier.size(20.dp))
+        }
+        Text(
+            text = label,
+            color = Color.White.copy(alpha = 0.92f),
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium
+        )
+    }
+}
+
+@Composable
+private fun GalleryGlyph(
+    kind: String,
+    color: Color,
+    modifier: Modifier = Modifier.size(24.dp)
+) {
+    androidx.compose.foundation.Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val stroke = Stroke(width = w * 0.11f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        when (kind) {
+            "back" -> {
+                val path = Path().apply {
+                    moveTo(w * 0.62f, h * 0.2f)
+                    lineTo(w * 0.3f, h * 0.5f)
+                    lineTo(w * 0.62f, h * 0.8f)
+                }
+                drawPath(path, color = color, style = stroke)
+            }
+            "rotate" -> {
+                drawArc(
+                    color = color,
+                    startAngle = -55f,
+                    sweepAngle = 285f,
+                    useCenter = false,
+                    topLeft = Offset(w * 0.15f, h * 0.15f),
+                    size = Size(w * 0.7f, h * 0.7f),
+                    style = stroke
+                )
+                val arrow = Path().apply {
+                    moveTo(w * 0.68f, h * 0.12f)
+                    lineTo(w * 0.82f, h * 0.26f)
+                    lineTo(w * 0.63f, h * 0.32f)
+                }
+                drawPath(arrow, color = color, style = stroke)
+            }
+            "lab" -> {
+                val flask = Path().apply {
+                    moveTo(w * 0.38f, h * 0.18f)
+                    lineTo(w * 0.62f, h * 0.18f)
+                    lineTo(w * 0.56f, h * 0.44f)
+                    lineTo(w * 0.82f, h * 0.82f)
+                    lineTo(w * 0.18f, h * 0.82f)
+                    lineTo(w * 0.44f, h * 0.44f)
+                    close()
+                }
+                drawPath(flask, color = color, style = stroke)
+                drawLine(color, Offset(w * 0.32f, h * 0.65f), Offset(w * 0.68f, h * 0.65f), strokeWidth = w * 0.08f, cap = StrokeCap.Round)
+            }
+            "edit" -> {
+                val pencil = Path().apply {
+                    moveTo(w * 0.22f, h * 0.78f)
+                    lineTo(w * 0.28f, h * 0.58f)
+                    lineTo(w * 0.68f, h * 0.18f)
+                    lineTo(w * 0.82f, h * 0.32f)
+                    lineTo(w * 0.42f, h * 0.72f)
+                    close()
+                }
+                drawPath(pencil, color = color, style = stroke)
+                drawLine(color, Offset(w * 0.6f, h * 0.26f), Offset(w * 0.74f, h * 0.4f), strokeWidth = w * 0.09f)
+            }
+            "fav", "fav_filled" -> {
+                val heart = Path().apply {
+                    moveTo(w * 0.5f, h * 0.82f)
+                    cubicTo(w * 0.16f, h * 0.6f, w * 0.12f, h * 0.34f, w * 0.28f, h * 0.23f)
+                    cubicTo(w * 0.4f, h * 0.15f, w * 0.48f, h * 0.24f, w * 0.5f, h * 0.3f)
+                    cubicTo(w * 0.52f, h * 0.24f, w * 0.6f, h * 0.15f, w * 0.72f, h * 0.23f)
+                    cubicTo(w * 0.88f, h * 0.34f, w * 0.84f, h * 0.6f, w * 0.5f, h * 0.82f)
+                    close()
+                }
+                drawPath(heart, color = color, style = if (kind == "fav_filled") Fill else stroke)
+            }
+            "delete" -> {
+                drawLine(color, Offset(w * 0.2f, h * 0.26f), Offset(w * 0.8f, h * 0.26f), strokeWidth = w * 0.1f, cap = StrokeCap.Round)
+                drawLine(color, Offset(w * 0.38f, h * 0.16f), Offset(w * 0.62f, h * 0.16f), strokeWidth = w * 0.1f, cap = StrokeCap.Round)
+                drawRoundRect(
+                    color = color,
+                    topLeft = Offset(w * 0.26f, h * 0.28f),
+                    size = Size(w * 0.48f, h * 0.56f),
+                    cornerRadius = CornerRadius(w * 0.08f, w * 0.08f),
+                    style = stroke
+                )
+                drawLine(color, Offset(w * 0.42f, h * 0.44f), Offset(w * 0.42f, h * 0.68f), strokeWidth = w * 0.08f, cap = StrokeCap.Round)
+                drawLine(color, Offset(w * 0.58f, h * 0.44f), Offset(w * 0.58f, h * 0.68f), strokeWidth = w * 0.08f, cap = StrokeCap.Round)
+            }
+            "share" -> {
+                val top = Offset(w * 0.74f, h * 0.22f)
+                val mid = Offset(w * 0.24f, h * 0.5f)
+                val bot = Offset(w * 0.74f, h * 0.78f)
+                drawLine(color, mid, top, strokeWidth = w * 0.1f, cap = StrokeCap.Round)
+                drawLine(color, mid, bot, strokeWidth = w * 0.1f, cap = StrokeCap.Round)
+                drawCircle(color = color, radius = w * 0.11f, center = top)
+                drawCircle(color = color, radius = w * 0.11f, center = mid)
+                drawCircle(color = color, radius = w * 0.11f, center = bot)
             }
         }
     }
