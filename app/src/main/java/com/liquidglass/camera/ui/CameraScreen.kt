@@ -656,12 +656,18 @@ fun CameraScreen(
             }
 
             // Wide oval white screen flash overlay for Front Camera
-            if (showFrontOvalScreenFlash) {
-                FrontOvalScreenFlashOverlay(
-                    isCapturing = screenFlashActive,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
+            val flashAlpha by animateFloatAsState(
+            targetValue = if (showFrontOvalScreenFlash) 1f else 0f,
+            animationSpec = tween(280, easing = FastOutSlowInEasing),
+            label = "frontOvalScreenFlashAlpha"
+        )
+        if (flashAlpha > 0.01f) {
+            FrontOvalScreenFlashOverlay(
+                isCapturing = screenFlashActive,
+                alpha = flashAlpha,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
 
             // Floating translucent Liquid Glass UI controls over live camera
             Column(
@@ -973,11 +979,12 @@ fun CameraScreen(
 @Composable
 private fun FrontOvalScreenFlashOverlay(
     isCapturing: Boolean,
+    alpha: Float = 1f,
     modifier: Modifier = Modifier
 ) {
     Canvas(modifier = modifier) {
         val ovalWidth = size.width * 0.72f
-        val ovalHeight = size.height * 0.62f
+        val ovalHeight = size.height * 0.56f
         val left = (size.width - ovalWidth) / 2f
         val top = (size.height - ovalHeight) / 2f - size.height * 0.04f
         val ovalRect = Rect(Offset(left, top), Size(ovalWidth, ovalHeight))
@@ -989,22 +996,24 @@ private fun FrontOvalScreenFlashOverlay(
         // Fill everything OUTSIDE the wide oval with glowing white screen light
         clipPath(cutout, clipOp = ClipOp.Difference) {
             drawRect(
-                color = Color.White.copy(alpha = if (isCapturing) 1f else 0.90f)
+                color = Color.White.copy(alpha = (if (isCapturing) 1f else 0.90f) * alpha)
             )
         }
 
-        // Subtle glowing glass rim around the oval viewfinder window
+        // Wide soft white halo around the oval cutout
         drawOval(
-            brush = Brush.linearGradient(
-                listOf(
-                    Color.White.copy(alpha = 0.95f),
-                    Color(0xFFE0F2FE).copy(alpha = 0.85f),
-                    Color.White.copy(alpha = 0.95f)
-                )
-            ),
+            color = Color.White.copy(alpha = 0.55f * alpha),
             topLeft = Offset(left, top),
             size = Size(ovalWidth, ovalHeight),
-            style = Stroke(width = 6f)
+            style = Stroke(width = 24f)
+        )
+
+        // Crisp white border around the oval viewfinder window
+        drawOval(
+            color = Color.White.copy(alpha = 0.96f * alpha),
+            topLeft = Offset(left, top),
+            size = Size(ovalWidth, ovalHeight),
+            style = Stroke(width = 8f)
         )
     }
 }
@@ -1322,6 +1331,32 @@ private fun ProModeGlassPanel(
     onNoiseReduction: (Float) -> Unit,
     onReset: () -> Unit
 ) {
+    var activeProToolIndex by remember { mutableIntStateOf(0) }
+    val tools = listOf(
+        if (isArabic) "إضاءة" else "Light",
+        if (isArabic) "تباين" else "Contrast",
+        if (isArabic) "ألوان" else "Colors",
+        if (isArabic) "حدة" else "Sharp",
+        if (isArabic) "تشويش" else "Denoise"
+    )
+    val activeValue = when (activeProToolIndex) {
+        0 -> exposure
+        1 -> contrast
+        2 -> saturation
+        3 -> sharpness
+        else -> noiseReduction
+    }
+    val activeRange = if (activeProToolIndex <= 2) -1f..1f else 0f..1f
+    val activeOnChange: (Float) -> Unit = when (activeProToolIndex) {
+        0 -> onExposure
+        1 -> onContrast
+        2 -> onSaturation
+        3 -> onSharpness
+        else -> onNoiseReduction
+    }
+    val intVal = kotlin.math.round(activeValue * 100f).toInt()
+    val formattedValue = if (activeProToolIndex <= 2 && intVal > 0) "+$intVal" else "$intVal"
+
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -1340,33 +1375,75 @@ private fun ProModeGlassPanel(
         )
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = if (isArabic) "أدوات التصوير الاحترافي" else "Pro Controls",
-                    color = Color.White,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold
-                )
+                tools.forEachIndexed { index, label ->
+                    val selected = activeProToolIndex == index
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(
+                                if (selected) Color.White.copy(alpha = 0.28f) else Color.Transparent
+                            )
+                            .clickable { activeProToolIndex = index }
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = label,
+                            color = if (selected) Color.White else Color.White.copy(alpha = 0.72f),
+                            fontSize = 11.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1
+                        )
+                    }
+                }
                 Text(
                     text = if (isArabic) "ضبط" else "Reset",
                     color = Color(0xFFBAE6FD),
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.clickable(onClick = onReset)
+                    maxLines = 1,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable(onClick = onReset)
+                        .padding(horizontal = 6.dp, vertical = 5.dp)
                 )
             }
-            CompactProSlider(if (isArabic) "الإضاءة" else "Exposure", exposure, -1f..1f, onExposure)
-            CompactProSlider(if (isArabic) "التباين" else "Contrast", contrast, -1f..1f, onContrast)
-            CompactProSlider(if (isArabic) "الألوان" else "Colors", saturation, -1f..1f, onSaturation)
-            CompactProSlider(if (isArabic) "الحدة" else "Sharpness", sharpness, 0f..1f, onSharpness)
-            CompactProSlider(if (isArabic) "التشويش" else "Denoise", noiseReduction, 0f..1f, onNoiseReduction)
+
+            Text(
+                text = formattedValue,
+                color = Color.White,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold
+            )
+
+            Box(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                if (activeProToolIndex <= 2) {
+                    Box(
+                        modifier = Modifier
+                            .width(2.dp)
+                            .height(16.dp)
+                            .background(Color.White.copy(alpha = 0.85f), RoundedCornerShape(1.dp))
+                    )
+                }
+                Slider(
+                    value = activeValue,
+                    onValueChange = activeOnChange,
+                    valueRange = activeRange,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
         }
     }
 }
